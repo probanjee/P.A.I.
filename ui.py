@@ -2711,6 +2711,384 @@ class PluginSettingsOverlay(QWidget):
         lbl.setStyleSheet(f"color: {color}; background: transparent;")
 
 
+class SecurityLockBanner(QWidget):
+    """Floating HUD banner shown while biometric access is locked."""
+
+    retry_clicked = pyqtSignal()
+    setup_clicked = pyqtSignal()
+    _OW = 430
+
+    def __init__(self, detail: str = "", parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(f"""
+            SecurityLockBanner {{
+                background: rgba(14, 2, 8, 244);
+                border: 1px solid {C.RED};
+                border-radius: 8px;
+            }}
+        """)
+        self.setFixedWidth(self._OW)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(8)
+
+        hdr = QLabel("🔒  BIOMETRIC ACCESS LOCKED")
+        hdr.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        hdr.setStyleSheet(f"color: {C.RED}; background: transparent;")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(hdr)
+
+        self._detail_lbl = QLabel(
+            detail or "3D face verification did not recognize an enrolled user."
+        )
+        self._detail_lbl.setWordWrap(True)
+        self._detail_lbl.setFont(QFont("Courier New", 8))
+        self._detail_lbl.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+        self._detail_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._detail_lbl)
+
+        row = QHBoxLayout(); row.setSpacing(8)
+        retry_btn = QPushButton("🔍  RETRY 3D FACE SCAN")
+        retry_btn.setFixedHeight(32)
+        retry_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        retry_btn.setStyleSheet(f"""
+            QPushButton {{ background: rgba(0, 212, 255, 0.10); color: {C.PRI};
+                border: 1px solid {C.PRI}; border-radius: 3px; }}
+            QPushButton:hover {{ background: {C.PRI_GHO}; }}
+        """)
+        retry_btn.clicked.connect(self.retry_clicked.emit)
+        row.addWidget(retry_btn)
+
+        setup_btn = QPushButton("🛡  SECURITY SETUP")
+        setup_btn.setFixedHeight(32)
+        setup_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        setup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        setup_btn.setStyleSheet(f"""
+            QPushButton {{ background: transparent; color: {C.TEXT_MED};
+                border: 1px solid {C.BORDER_B}; border-radius: 3px; }}
+            QPushButton:hover {{ color: {C.TEXT}; border-color: {C.PRI}; }}
+        """)
+        setup_btn.clicked.connect(self.setup_clicked.emit)
+        row.addWidget(setup_btn)
+        lay.addLayout(row)
+        self.adjustSize()
+
+
+class SecurityOverlay(QWidget):
+    """Floating overlay — enroll Creator (3D Face + Passive Voice) & Normal Users (3D Face)."""
+
+    _frame_sig    = pyqtSignal(bytes)
+    _progress_sig = pyqtSignal(float, str)
+    _done_sig     = pyqtSignal(bool, str)
+    _OW           = 490
+
+    def __init__(self, get_state_cb, enroll_face_cb, enroll_voice_cb,
+                 rescan_cb, options_cb, delete_user_cb, clear_creator_cb, parent=None):
+        super().__init__(parent)
+        self._get_state     = get_state_cb
+        self._enroll_face   = enroll_face_cb
+        self._enroll_voice  = enroll_voice_cb
+        self._rescan_cb     = rescan_cb
+        self._options_cb    = options_cb
+        self._delete_cb     = delete_user_cb
+        self._clear_creator = clear_creator_cb
+        self._busy          = False
+
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(f"""
+            SecurityOverlay {{
+                background: rgba(0, 6, 10, 246);
+                border: 1px solid {C.BORDER_B};
+                border-radius: 6px;
+            }}
+        """)
+        self.setFixedWidth(self._OW)
+
+        self._frame_sig.connect(self._on_preview_frame)
+        self._progress_sig.connect(self._on_progress)
+        self._done_sig.connect(self._on_worker_done)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(7)
+
+        root.addWidget(self._lbl("🛡  BIOMETRIC SECURITY & ROLES", 11, True))
+        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+        root.addWidget(sep)
+
+        self._session_lbl = self._lbl("", 8, color=C.TEXT)
+        root.addWidget(self._session_lbl)
+
+        # Live enrollment preview + progress bar (hidden until enrolling)
+        self._preview_lbl = QLabel()
+        self._preview_lbl.setFixedHeight(150)
+        self._preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview_lbl.setStyleSheet(
+            f"background: #000308; border: 1px solid {C.BORDER}; border-radius: 4px;"
+        )
+        self._preview_lbl.hide()
+        root.addWidget(self._preview_lbl)
+
+        self._prog_bar = QProgressBar()
+        self._prog_bar.setFixedHeight(10)
+        self._prog_bar.setRange(0, 100)
+        self._prog_bar.setTextVisible(False)
+        self._prog_bar.setStyleSheet(
+            f"QProgressBar {{ background: {C.BAR_BG}; border: 1px solid {C.BORDER}; border-radius: 3px; }}"
+            f"QProgressBar::chunk {{ background: {C.PRI}; }}"
+        )
+        self._prog_bar.hide()
+        root.addWidget(self._prog_bar)
+
+        self._status_lbl = self._lbl("", 8, color=C.ACC2)
+        self._status_lbl.hide()
+        root.addWidget(self._status_lbl)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        inner = QWidget(); inner.setStyleSheet("background: transparent;")
+        self._body = QVBoxLayout(inner)
+        self._body.setContentsMargins(0, 0, 4, 0)
+        self._body.setSpacing(6)
+        scroll.setWidget(inner)
+        root.addWidget(scroll, 1)
+
+        # Footer buttons
+        frow = QHBoxLayout(); frow.setSpacing(8)
+        self._scan_btn = self._btn("🔍  RE-SCAN FACE", C.PRI, C.PRI_GHO)
+        self._scan_btn.clicked.connect(self._on_rescan)
+        frow.addWidget(self._scan_btn)
+
+        close_btn = self._btn("CLOSE", C.TEXT_MED, "transparent", C.BORDER)
+        close_btn.clicked.connect(self.hide)
+        frow.addWidget(close_btn)
+        root.addLayout(frow)
+
+        self._rebuild_body()
+
+    def _lbl(self, txt, fs=8, bold=False, color=C.PRI):
+        w = QLabel(txt); w.setWordWrap(True)
+        w.setFont(QFont("Courier New", fs, QFont.Weight.Bold if bold else QFont.Weight.Normal))
+        w.setStyleSheet(f"color: {color}; background: transparent;")
+        return w
+
+    def _btn(self, txt, fg, bg="transparent", border=None):
+        b = QPushButton(txt)
+        b.setFixedHeight(28)
+        b.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        bd = border or fg
+        b.setStyleSheet(f"""
+            QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 3px; padding: 0 8px; }}
+            QPushButton:hover {{ border-color: {C.WHITE}; }}
+            QPushButton:disabled {{ color: {C.TEXT_DIM}; border-color: {C.BORDER}; }}
+        """)
+        return b
+
+    def _rebuild_body(self):
+        while self._body.count():
+            item = self._body.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+            elif item.layout():
+                while item.layout().count():
+                    sub = item.layout().takeAt(0)
+                    if sub.widget():
+                        sub.widget().deleteLater()
+
+        state = self._get_state() if self._get_state else {}
+        sess  = state.get("session") or {}
+        profs = state.get("profiles") or {}
+        cr    = profs.get("creator") or {}
+        norms = profs.get("normal_users") or []
+        eng_ok = state.get("face_engine_ok", False)
+
+        mode = sess.get("mode", "unconfigured")
+        f_sc = sess.get("face_score", 0.0)
+        v_sc = sess.get("voice_score", 0.0)
+        self._session_lbl.setText(
+            f"SESSION: {mode.upper()}  |  User: {sess.get('user_label', '—')}  |  "
+            f"3D Face: {f_sc:.0%}  |  Passive Voice: {v_sc:.0%}"
+        )
+        if not eng_ok:
+            self._body.addWidget(self._lbl(
+                "⚠ MediaPipe 3D Face engine not available in this Python.\n"
+                "Launch PAI using PAI\\.venv\\Scripts\\pythonw.exe.", 8, color=C.RED))
+
+        # ── Creator section (3D Face + Passive Voice) ────────────────────────
+        self._body.addWidget(self._lbl("CREATOR ACCESS  (3D FACE + PASSIVE VOICE)", 9, True, C.GREEN))
+        self._body.addWidget(self._lbl(
+            f"Enrolled: 3D Face={cr.get('face_samples', 0)} samples, "
+            f"Passive Voice={cr.get('voice_samples', 0)} windows",
+            8, color=C.TEXT_MED))
+
+        crow = QHBoxLayout(); crow.setSpacing(6)
+        b_cf = self._btn("📷 ENROLL 3D FACE", C.PRI, C.PRI_GHO)
+        b_cf.setEnabled((not self._busy) and eng_ok)
+        b_cf.clicked.connect(lambda: self._start_face_enroll("creator", "Creator"))
+        crow.addWidget(b_cf)
+
+        b_cv = self._btn("🎤 ENROLL VOICE (PASSIVE)", C.GREEN, "#001a08")
+        b_cv.setEnabled(not self._busy)
+        b_cv.clicked.connect(self._start_voice_enroll)
+        crow.addWidget(b_cv)
+
+        b_cc = self._btn("✕ CLEAR", C.RED, "transparent", C.BORDER)
+        b_cc.setEnabled((not self._busy) and bool(cr.get("enrolled")))
+        b_cc.clicked.connect(self._on_clear_creator)
+        crow.addWidget(b_cc)
+        self._body.addLayout(crow)
+
+        sep1 = QFrame(); sep1.setFrameShape(QFrame.Shape.HLine)
+        sep1.setStyleSheet(f"color: {C.BORDER}; margin: 4px 0;")
+        self._body.addWidget(sep1)
+
+        # ── Normal Users section (3D Face Only) ──────────────────────────────
+        self._body.addWidget(self._lbl("NORMAL USERS  (3D FACE ONLY · LOWER-PRIORITY)", 9, True, C.PRI))
+        nrow = QHBoxLayout(); nrow.setSpacing(6)
+        self._norm_name = QLineEdit()
+        self._norm_name.setPlaceholderText("Normal user name (e.g. Guest)")
+        self._norm_name.setFont(QFont("Courier New", 9))
+        self._norm_name.setFixedHeight(28)
+        self._norm_name.setStyleSheet(
+            f"QLineEdit {{ background: #000d12; color: {C.TEXT}; border: 1px solid {C.BORDER}; "
+            f"border-radius: 3px; padding: 2px 8px; }}"
+        )
+        nrow.addWidget(self._norm_name, 1)
+        b_nf = self._btn("📷 ENROLL USER", C.PRI, C.PRI_GHO)
+        b_nf.setEnabled((not self._busy) and eng_ok)
+        b_nf.clicked.connect(lambda: self._start_face_enroll("normal", self._norm_name.text().strip() or "Guest"))
+        nrow.addWidget(b_nf)
+        self._body.addLayout(nrow)
+
+        if not norms:
+            self._body.addWidget(self._lbl("No normal users enrolled yet.", 8, color=C.TEXT_DIM))
+        else:
+            for u in norms:
+                urow = QHBoxLayout(); urow.setSpacing(6)
+                urow.addWidget(self._lbl(
+                    f"• {u['name']} ({u['face_samples']} 3D samples)", 8, color=C.TEXT), 1)
+                rm = self._btn("REMOVE", C.RED, "transparent", C.BORDER)
+                rm.setFixedWidth(74)
+                rm.setEnabled(not self._busy)
+                rm.clicked.connect(lambda _, n=u["name"]: self._on_del_user(n))
+                urow.addWidget(rm)
+                self._body.addLayout(urow)
+
+        sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
+        sep2.setStyleSheet(f"color: {C.BORDER}; margin: 4px 0;")
+        self._body.addWidget(sep2)
+
+        # ── Policy toggles ───────────────────────────────────────────────────
+        req_auth = bool(profs.get("require_startup_auth", True))
+        allow_g  = bool(profs.get("allow_guest_as_normal", False))
+
+        prow = QHBoxLayout(); prow.setSpacing(6)
+        b_req = self._btn(
+            f"STARTUP CAM SCAN: {'ON' if req_auth else 'OFF'}",
+            C.GREEN if req_auth else C.TEXT_DIM,
+            "#001a08" if req_auth else "transparent",
+            C.GREEN_D if req_auth else C.BORDER,
+        )
+        b_req.clicked.connect(lambda: self._toggle_opts(not req_auth, allow_g))
+        prow.addWidget(b_req)
+
+        b_gst = self._btn(
+            f"GUEST AS NORMAL: {'ON' if allow_g else 'OFF'}",
+            C.PRI if allow_g else C.TEXT_DIM,
+            C.PRI_GHO if allow_g else "transparent",
+            C.PRI_DIM if allow_g else C.BORDER,
+        )
+        b_gst.clicked.connect(lambda: self._toggle_opts(req_auth, not allow_g))
+        prow.addWidget(b_gst)
+        self._body.addLayout(prow)
+        self._body.addStretch(1)
+
+    def _start_face_enroll(self, role: str, name: str):
+        if self._busy or not self._enroll_face:
+            return
+        self._busy = True
+        self._preview_lbl.clear(); self._preview_lbl.show()
+        self._prog_bar.setValue(0); self._prog_bar.show()
+        self._status_lbl.setText(f"Starting 3D camera capture for {name}…"); self._status_lbl.show()
+        self._rebuild_body()
+
+        def worker():
+            ok, msg = self._enroll_face(
+                role, name,
+                on_frame=lambda b: self._frame_sig.emit(b),
+                on_progress=lambda f, s: self._progress_sig.emit(f, s),
+            )
+            self._done_sig.emit(ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_voice_enroll(self):
+        if self._busy or not self._enroll_voice:
+            return
+        self._busy = True
+        self._preview_lbl.hide()
+        self._prog_bar.setValue(0); self._prog_bar.show()
+        self._status_lbl.setText("Speak naturally in any language for ~5 seconds…")
+        self._status_lbl.show()
+        self._rebuild_body()
+
+        def worker():
+            ok, msg = self._enroll_voice(
+                on_progress=lambda f, s: self._progress_sig.emit(f, s),
+            )
+            self._done_sig.emit(ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_preview_frame(self, jpg_bytes: bytes):
+        px = QPixmap(); px.loadFromData(jpg_bytes)
+        if not px.isNull():
+            self._preview_lbl.setPixmap(px.scaled(
+                self._preview_lbl.width(), self._preview_lbl.height(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
+
+    def _on_progress(self, frac: float, msg: str):
+        self._prog_bar.setValue(int(max(0.0, min(1.0, frac)) * 100))
+        self._status_lbl.setText(msg)
+
+    def _on_worker_done(self, ok: bool, msg: str):
+        self._busy = False
+        self._preview_lbl.hide()
+        self._prog_bar.hide()
+        self._status_lbl.setText(("✓ " if ok else "⚠ ") + msg)
+        self._status_lbl.setStyleSheet(f"color: {C.GREEN if ok else C.RED}; background: transparent;")
+        self._status_lbl.show()
+        self._rebuild_body()
+
+    def _on_rescan(self):
+        if self._rescan_cb:
+            self.hide()
+            self._rescan_cb()
+
+    def _toggle_opts(self, req_auth: bool, allow_g: bool):
+        if self._options_cb:
+            self._options_cb(req_auth, allow_g)
+        self._rebuild_body()
+
+    def _on_del_user(self, name: str):
+        if self._delete_cb:
+            self._delete_cb(name)
+        self._rebuild_body()
+
+    def _on_clear_creator(self):
+        if self._clear_creator:
+            self._clear_creator()
+        self._rebuild_body()
+
+
 class RemoteKeyOverlay(QWidget):
     """Floating overlay — QR code for instant phone pairing + manual key fallback."""
 
@@ -2958,6 +3336,9 @@ class MainWindow(QMainWindow):
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _sec_sig        = pyqtSignal(str, str, str)             # (badge_text, color_key, tooltip)
+    _scan_mode_sig  = pyqtSignal(bool, str)                 # (active, header_label)
+    _sec_lock_sig   = pyqtSignal(bool, str)                 # (locked, detail)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -3001,6 +3382,15 @@ class MainWindow(QMainWindow):
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
+        self.on_security_get_state       = None
+        self.on_security_scan            = None
+        self.on_security_enroll_face     = None
+        self.on_security_enroll_voice    = None
+        self.on_security_options_changed = None
+        self.on_security_delete_user     = None
+        self.on_security_clear_creator   = None
+        self._sec_lock_banner: SecurityLockBanner | None = None
+        self._sec_overlay: SecurityOverlay | None = None
         self._muted            = False
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
@@ -3036,23 +3426,23 @@ class MainWindow(QMainWindow):
         _cam_v.setSpacing(0)
         _cam_hdr = QHBoxLayout()
         _cam_hdr.setContentsMargins(8, 5, 8, 5)
-        _cam_title = QLabel("◈  CAMERA FEED")
-        _cam_title.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        _cam_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        _cam_hdr.addWidget(_cam_title)
+        self._cam_title_lbl = QLabel("◈  CAMERA FEED")
+        self._cam_title_lbl.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._cam_title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        _cam_hdr.addWidget(self._cam_title_lbl)
         _cam_hdr.addStretch()
-        _cam_x = QPushButton("✕  CLOSE")
-        _cam_x.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        _cam_x.setCursor(Qt.CursorShape.PointingHandCursor)
-        _cam_x.setStyleSheet(f"""
+        self._cam_close_btn = QPushButton("✕  CLOSE")
+        self._cam_close_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._cam_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cam_close_btn.setStyleSheet(f"""
             QPushButton {{
                 color: {C.TEXT_DIM}; background: transparent;
                 border: none; padding: 2px 6px;
             }}
             QPushButton:hover {{ color: {C.PRI}; }}
         """)
-        _cam_x.clicked.connect(self.stop_camera_stream)
-        _cam_hdr.addWidget(_cam_x)
+        self._cam_close_btn.clicked.connect(self.stop_camera_stream)
+        _cam_hdr.addWidget(self._cam_close_btn)
         _cam_v.addLayout(_cam_hdr)
         self._cam_live_lbl = QLabel()
         self._cam_live_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3246,6 +3636,9 @@ class MainWindow(QMainWindow):
         self._quiz_sig.connect(self._show_quiz)
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
+        self._sec_sig.connect(self._apply_security_badge)
+        self._scan_mode_sig.connect(self._apply_scan_mode)
+        self._sec_lock_sig.connect(self._apply_security_lock_banner)
         self._cam_stop = threading.Event()
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
@@ -3693,7 +4086,8 @@ class MainWindow(QMainWindow):
 
             # ── Windows ───────────────────────────────────────────────────────
             if _os == "Windows":
-                pythonw  = python.parent / "pythonw.exe"
+                venv_pyw = Path(__file__).resolve().parent / ".venv" / "Scripts" / "pythonw.exe"
+                pythonw  = venv_pyw if venv_pyw.exists() else (python.parent / "pythonw.exe")
                 target   = str(pythonw if pythonw.exists() else python)
                 lnk      = str(desktop / "P.A.I.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
@@ -4026,19 +4420,33 @@ class MainWindow(QMainWindow):
 
         lay.addStretch()
 
-        for txt, col in [
-            ("AI CORE\nACTIVE",  C.GREEN),
-            ("SEC\nCLEARED",     C.PRI),
-            ("SYS KNOT\n4.0.3-V",   C.TEXT_DIM),
-        ]:
-            lbl = QLabel(txt)
-            lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setStyleSheet(
-                f"color: {col}; background: {C.PANEL2};"
-                f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
-            )
-            lay.addWidget(lbl)
+        ai_lbl = QLabel("AI CORE\nACTIVE")
+        ai_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        ai_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ai_lbl.setStyleSheet(
+            f"color: {C.GREEN}; background: {C.PANEL2};"
+            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+        )
+        lay.addWidget(ai_lbl)
+
+        self._sec_badge = QPushButton("SEC\nSETUP")
+        self._sec_badge.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._sec_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sec_badge.setStyleSheet(
+            f"color: {C.TEXT_DIM}; background: {C.PANEL2};"
+            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+        )
+        self._sec_badge.clicked.connect(self._open_security_panel)
+        lay.addWidget(self._sec_badge)
+
+        knot_lbl = QLabel("SYS KNOT\n4.0.3-V")
+        knot_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        knot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        knot_lbl.setStyleSheet(
+            f"color: {C.TEXT_DIM}; background: {C.PANEL2};"
+            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+        )
+        lay.addWidget(knot_lbl)
 
         return w
     def _build_right_panel(self) -> QWidget:
@@ -4214,6 +4622,14 @@ class MainWindow(QMainWindow):
         settings_btn.setStyleSheet(_BTN_STYLE_DIM)
         settings_btn.clicked.connect(self._open_plugin_settings)
         lay.addWidget(settings_btn)
+
+        sec_btn = QPushButton("🛡  SECURITY & BIOMETRICS")
+        sec_btn.setFixedHeight(26)
+        sec_btn.setFont(QFont("Courier New", 7))
+        sec_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        sec_btn.setStyleSheet(_BTN_STYLE_DIM)
+        sec_btn.clicked.connect(self._open_security_panel)
+        lay.addWidget(sec_btn)
 
         w.adjustSize()
         return w
@@ -4935,7 +5351,8 @@ class MainWindow(QMainWindow):
                 if currently_on:
                     winreg.DeleteValue(reg, "PAI_AI")
                 else:
-                    pythonw = Path(sys.executable).parent / "pythonw.exe"
+                    venv_pyw = Path(__file__).resolve().parent / ".venv" / "Scripts" / "pythonw.exe"
+                    pythonw = venv_pyw if venv_pyw.exists() else (Path(sys.executable).parent / "pythonw.exe")
                     exe = str(pythonw if pythonw.exists() else sys.executable)
                     winreg.SetValueEx(reg, "PAI_AI", 0, winreg.REG_SZ,
                                       f'"{exe}" "{script}"')
@@ -5048,6 +5465,10 @@ class MainWindow(QMainWindow):
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
         self._wake_btn.setEnabled(True)
+        self._wake_btn.setToolTip(
+            "Role-based wake triggers: Creator 'Hey PAI wake up' + 2 hand claps | "
+            "Normal User 'Hey Prosenjit' + 3 hand claps."
+        )
         if not st["ready"]:
             self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
             self._wake_btn.setStyleSheet(_off)
@@ -5420,6 +5841,68 @@ class MainWindow(QMainWindow):
         ov.raise_()
         self._plugin_settings_overlay = ov   # keep a reference so it isn't GC'd
 
+    def _apply_security_badge(self, text: str, color_key: str, tooltip: str):
+        col = getattr(C, color_key, C.PRI)
+        self._sec_badge.setText(text)
+        self._sec_badge.setToolTip(tooltip)
+        self._sec_badge.setStyleSheet(
+            f"color: {col}; background: {C.PANEL2};"
+            f"border: 1px solid {col}; border-radius: 3px; padding: 4px;"
+        )
+
+    def _apply_scan_mode(self, active: bool, label: str):
+        if active:
+            self._cam_title_lbl.setText(label or "🔍  3D FACE SECURITY SCAN")
+            self._cam_close_btn.hide()
+            self._hud_cam_stack.setCurrentIndex(1)
+        else:
+            self._cam_title_lbl.setText("◈  CAMERA FEED")
+            self._cam_close_btn.show()
+            self._hud_cam_stack.setCurrentIndex(0)
+            self._cam_live_lbl.clear()
+
+    def _apply_security_lock_banner(self, locked: bool, detail: str):
+        if self._sec_lock_banner is not None:
+            self._sec_lock_banner.hide()
+            self._sec_lock_banner.deleteLater()
+            self._sec_lock_banner = None
+        if locked:
+            ov = SecurityLockBanner(detail, parent=self.centralWidget())
+            ov.retry_clicked.connect(self._on_retry_security_scan)
+            ov.setup_clicked.connect(self._open_security_panel)
+            self._centre_overlay(ov)
+            self._sec_lock_banner = ov
+
+    def _on_retry_security_scan(self):
+        if self._sec_lock_banner is not None:
+            self._sec_lock_banner.hide()
+        if self.on_security_scan:
+            self.on_security_scan()
+
+    def _open_security_panel(self):
+        self._close_setup()
+        cw = self.centralWidget()
+        ov = SecurityOverlay(
+            get_state_cb=self.on_security_get_state,
+            enroll_face_cb=self.on_security_enroll_face,
+            enroll_voice_cb=self.on_security_enroll_voice,
+            rescan_cb=self.on_security_scan,
+            options_cb=self.on_security_options_changed,
+            delete_user_cb=self.on_security_delete_user,
+            clear_creator_cb=self.on_security_clear_creator,
+            parent=cw,
+        )
+        ow = SecurityOverlay._OW
+        oh = min(560, cw.height() - 16)
+        ov.setGeometry(
+            (cw.width() - ow) // 2,
+            (cw.height() - oh) // 2,
+            ow, oh,
+        )
+        ov.show()
+        ov.raise_()
+        self._sec_overlay = ov
+
     # ── Clipboard intelligence ───────────────────────────────────────────────────
 
     def _on_clipboard_changed(self):
@@ -5658,6 +6141,74 @@ class PaiUI:
     @wake_get_state.setter
     def wake_get_state(self, cb):
         self._win.wake_get_state = cb
+
+    @property
+    def on_security_get_state(self):
+        return self._win.on_security_get_state
+
+    @on_security_get_state.setter
+    def on_security_get_state(self, cb):
+        self._win.on_security_get_state = cb
+
+    @property
+    def on_security_scan(self):
+        return self._win.on_security_scan
+
+    @on_security_scan.setter
+    def on_security_scan(self, cb):
+        self._win.on_security_scan = cb
+
+    @property
+    def on_security_enroll_face(self):
+        return self._win.on_security_enroll_face
+
+    @on_security_enroll_face.setter
+    def on_security_enroll_face(self, cb):
+        self._win.on_security_enroll_face = cb
+
+    @property
+    def on_security_enroll_voice(self):
+        return self._win.on_security_enroll_voice
+
+    @on_security_enroll_voice.setter
+    def on_security_enroll_voice(self, cb):
+        self._win.on_security_enroll_voice = cb
+
+    @property
+    def on_security_options_changed(self):
+        return self._win.on_security_options_changed
+
+    @on_security_options_changed.setter
+    def on_security_options_changed(self, cb):
+        self._win.on_security_options_changed = cb
+
+    @property
+    def on_security_delete_user(self):
+        return self._win.on_security_delete_user
+
+    @on_security_delete_user.setter
+    def on_security_delete_user(self, cb):
+        self._win.on_security_delete_user = cb
+
+    @property
+    def on_security_clear_creator(self):
+        return self._win.on_security_clear_creator
+
+    @on_security_clear_creator.setter
+    def on_security_clear_creator(self, cb):
+        self._win.on_security_clear_creator = cb
+
+    def set_security_badge(self, text: str, color_key: str, tooltip: str) -> None:
+        self._win._sec_sig.emit(str(text), str(color_key), str(tooltip))
+
+    def set_camera_scan_mode(self, active: bool, label: str = "") -> None:
+        self._win._scan_mode_sig.emit(bool(active), str(label))
+
+    def push_scan_frame(self, img_bytes: bytes) -> None:
+        self._win._cam_frame_sig.emit(img_bytes)
+
+    def set_security_locked_banner(self, locked: bool, detail: str = "") -> None:
+        self._win._sec_lock_sig.emit(bool(locked), str(detail))
 
     def set_audio_level(self, level: float) -> None:
         """Thread-safe: feed a 0.0–1.0 live audio level to the HUD waveform.

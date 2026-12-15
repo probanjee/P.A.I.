@@ -116,13 +116,20 @@ def _ensure_network_access(port: int) -> None:
         prog_rule  = "PAI Dashboard Python"
         py_exe     = sys.executable
 
-        def _netsh_rule_exists(name: str) -> bool:
+        def _netsh_rule_exists(name: str, expected_prog: str | None = None) -> bool:
             try:
+                args = ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"]
+                if expected_prog:
+                    args.append("verbose")
                 r = subprocess.run(
-                    ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
+                    args,
                     capture_output=True, text=True, timeout=5,
                 )
-                return r.returncode == 0 and "No rules match" not in r.stdout
+                if r.returncode != 0 or "No rules match" in r.stdout:
+                    return False
+                if expected_prog:
+                    return expected_prog.lower() in r.stdout.lower()
+                return True
             except Exception:
                 return False
 
@@ -140,7 +147,7 @@ def _ensure_network_access(port: int) -> None:
                 return False
 
         need_port    = not _netsh_rule_exists(port_rule)
-        need_prog    = not _netsh_rule_exists(prog_rule)
+        need_prog    = not _netsh_rule_exists(prog_rule, expected_prog=py_exe)
         need_private = _network_is_public()
 
         if not need_port and not need_prog and not need_private:
@@ -162,6 +169,9 @@ def _ensure_network_access(port: int) -> None:
                 f'localport={port} action=allow'
             )
         if need_prog:
+            bat_lines.append(
+                f'netsh advfirewall firewall delete rule name="{prog_rule}" >nul 2>&1'
+            )
             bat_lines.append(
                 f'netsh advfirewall firewall add rule '
                 f'name="{prog_rule}" dir=in action=allow '
@@ -360,10 +370,24 @@ def _local_ip() -> str:
     return "127.0.0.1"
 
 
+def _cert_covers_ip(crt_p: Path, ip_str: str) -> bool:
+    """Return True when the existing cert's SAN already includes `ip_str`."""
+    if not ip_str or ip_str.startswith("127."):
+        return True
+    try:
+        import ipaddress
+        from cryptography import x509
+        cert = x509.load_pem_x509_certificate(crt_p.read_bytes())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        return ipaddress.IPv4Address(ip_str) in san.get_values_for_type(x509.IPAddress)
+    except Exception:
+        return False
+
+
 def _ensure_certs() -> bool:
     """
     Make sure config/certs holds a TLS key pair, generating a self-signed one the
-    first time the dashboard runs.
+    first time the dashboard runs (or when the host's LAN IP changes).
 
     The pair is deliberately NOT shipped in the repository. A private key that
     every user downloads is the same as having no private key at all: anyone can
@@ -376,7 +400,7 @@ def _ensure_certs() -> bool:
     certs = BASE_DIR / "config" / "certs"
     key_p = certs / "pai.key"
     crt_p = certs / "pai.crt"
-    if key_p.exists() and crt_p.exists():
+    if key_p.exists() and crt_p.exists() and _cert_covers_ip(crt_p, _local_ip()):
         return True
 
     try:
@@ -476,6 +500,9 @@ class DashboardServer:
     # ── one-time key management ───────────────────────────────────────────
 
     def new_key(self, expiry_secs: int = 600) -> str:
+        ip = _local_ip()
+        if ip and not ip.startswith("127."):
+            self._ip = ip
         now = time.time()
         self._pending_keys = {k: v for k, v in self._pending_keys.items() if v > now}
         key = ''.join(secrets.choice(_KEY_CHARS) for _ in range(6))
@@ -839,6 +866,15 @@ class DashboardServer:
 
     # ── serve ─────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _uvicorn_log_kwargs() -> dict:
+        import sys
+        # Under pythonw.exe stdout/stderr can be None, crashing uvicorn's
+        # DefaultFormatter (sys.stdout.isatty()). Disable dictConfig when headless.
+        if sys.stdout is None or sys.stderr is None:
+            return {"log_config": None}
+        return {}
+
     async def _serve_alias(self) -> None:
         """Second HTTPS server on PORT+1 sharing the same app and in-memory state.
         Chrome HTTPS-upgrades any bare IP:PORT the user types, so this port also needs TLS.
@@ -850,6 +886,7 @@ class DashboardServer:
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
             ssl_keyfile=str(ssl_key), ssl_certfile=str(ssl_cert),
+            **self._uvicorn_log_kwargs(),
         )
         print(f"[Dashboard] Manual entry:  {self._ip}:{PORT + 1}  (type in browser, accept cert once)")
         await uvicorn.Server(cfg).serve()
@@ -873,11 +910,19 @@ class DashboardServer:
         ssl_cert = certs / "pai.crt"
 
         if use_ssl:
-            asyncio.create_task(self._serve_alias())
+            alias_task = asyncio.create_task(self._serve_alias())
+            alias_task.add_done_callback(
+                lambda t: (
+                    not t.cancelled()
+                    and t.exception() is not None
+                    and print(f"[Dashboard] Alias port {PORT + 1} failed: {t.exception()}")
+                )
+            )
 
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT, log_level="warning",
             **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
+            **self._uvicorn_log_kwargs(),
         )
 
         proto = "https" if use_ssl else "http"

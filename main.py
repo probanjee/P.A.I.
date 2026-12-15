@@ -1,5 +1,33 @@
+import os as _os
 import platform as _platform
 import subprocess as _subprocess
+import sys as _sys
+from pathlib import Path as _Path
+
+# ── Ensure local .venv is used even when launched from system python / old shortcut ──
+if not getattr(_sys, "frozen", False) and not _os.environ.get("PAI_VENV_BOOTSTRAPPED"):
+    _venv_dir = _Path(__file__).resolve().parent / ".venv"
+    if _venv_dir.is_dir():
+        try:
+            _in_venv = _Path(_sys.prefix).resolve() == _venv_dir.resolve()
+        except Exception:
+            _in_venv = False
+        if not _in_venv:
+            if _platform.system() == "Windows":
+                _want_w = _Path(_sys.executable).stem.lower() == "pythonw"
+                _cand = _venv_dir / "Scripts" / ("pythonw.exe" if _want_w else "python.exe")
+                if not _cand.exists():
+                    _cand = _venv_dir / "Scripts" / "python.exe"
+            else:
+                _cand = _venv_dir / "bin" / "python"
+            if _cand.exists():
+                _env = _os.environ.copy()
+                _env["PAI_VENV_BOOTSTRAPPED"] = "1"
+                _cmd = [str(_cand), str(_Path(__file__).resolve()), *_sys.argv[1:]]
+                if _platform.system() == "Windows" and _Path(_sys.executable).stem.lower() == "pythonw":
+                    _subprocess.Popen(_cmd, env=_env, close_fds=True)
+                    raise SystemExit(0)
+                raise SystemExit(_subprocess.call(_cmd, env=_env))
 
 # ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
 # This patches Popen itself, so no per-file flag is needed anywhere.
@@ -22,19 +50,20 @@ if _platform.system() == "Windows":
 # because most of these prints sit inside the receive loop it takes the session
 # down on startup. Reconfiguring to UTF-8 with a replacement fallback costs
 # nothing and makes the app launch the same way in every locale.
-import sys as _sys
-
 for _stream in ("stdout", "stderr"):
     try:
         _s = getattr(_sys, _stream, None)
-        if _s is not None and hasattr(_s, "reconfigure"):
+        if _s is None:
+            setattr(_sys, _stream, open(_os.devnull, "w", encoding="utf-8", errors="replace"))
+        elif hasattr(_s, "reconfigure"):
             _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
-        pass          # pythonw / redirected pipes / anything exotic — never fatal
+        pass          # redirected pipes / anything exotic — never fatal
 
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+import queue
 import re
 import threading
 import time
@@ -61,7 +90,9 @@ from memory.memory_manager import (
 # Only tools that are tied to live-session state stay inline in this file
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_pai,
 # system_status).
-from actions.screen_processor  import _capture_camera, _capture_screen
+from actions.screen_processor  import (
+    _capture_camera, _capture_screen, _get_camera_index, _cv2_backend,
+)
 from actions.system_monitor    import SystemMonitor, get_system_status
 from actions.proactive         import ProactiveEngine
 from actions.background_monitor import (
@@ -84,6 +115,8 @@ from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
 )
+from core.security             import SecurityManager
+from core                      import biometrics
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
@@ -472,6 +505,24 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "security_status",
+        "description": (
+            "Checks live local biometric security status or triggers a live 3D face rescan. "
+            "Use action='status' (default) when asked who the user is or whether their face/voice is recognized. "
+            "Use action='rescan' when the user asks you to rescan/recheck their face."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "status (default) — read biometric state | rescan — open camera and run 3D face scan",
+                },
+            },
+            "required": [],
+        }
+    },
+    {
         "name": "undo",
         "description": (
             "Reverse the last change YOU made to this computer — a file you "
@@ -644,6 +695,8 @@ class PaiLive:
         self._awake            = not self._wake_enabled
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
+        self._pending_wake_greeting: str | None = None
+        self._wake_auth_busy   = False
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -660,6 +713,28 @@ class PaiLive:
         self.ui.on_wake_manual   = self._ui_wake_manual   # () -> toggle awake/asleep
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
 
+        # ── Biometric Security (3D Face + Passive Creator Voice) ─────────────
+        self._security = SecurityManager()
+        self._voice_monitor = biometrics.PassiveVoiceMonitor(sr=SEND_SAMPLE_RATE)
+        self._voice_bio_queue: queue.Queue = queue.Queue(maxsize=64)
+        self._voice_enroll_active = False
+        self._voice_enroll_chunks: list = []
+        self._voice_enroll_lock = threading.Lock()
+        self._mic_stream_open = False
+        self._scan_lock = threading.Lock()
+
+        self.ui.on_security_get_state       = self._security_get_state
+        self.ui.on_security_scan            = self._trigger_face_rescan
+        self.ui.on_security_enroll_face     = self._enroll_face
+        self.ui.on_security_enroll_voice    = self._enroll_voice
+        self.ui.on_security_options_changed = self._security_options_changed
+        self.ui.on_security_delete_user     = self._security_delete_user
+        self.ui.on_security_clear_creator   = self._security_clear_creator
+        threading.Thread(
+            target=self._voice_bio_worker, daemon=True, name="VoiceBioWorker"
+        ).start()
+        self._sync_security_ui()
+
     # ── Wake word: state machine ─────────────────────────────────────────────
 
     def _wake_state(self) -> dict:
@@ -669,10 +744,11 @@ class PaiLive:
         return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
 
     def _ensure_wake_detector(self) -> bool:
-        """Load the detector once (model loads on first start). Idempotent."""
+        """Load the detector once (starts persistent recognizer). Idempotent."""
         if self._wake_detector is None:
             self._wake_detector = WakeWordDetector(
                 on_detect=self._on_wake_detected,
+                on_wake_event=self._on_wake_event,
                 logger=lambda m: print(f"[Wake] {m}"),
                 notify=lambda m: self.ui.write_log(f"SYS: {m}"),
             )
@@ -681,25 +757,156 @@ class PaiLive:
         return True
 
     def _on_wake_detected(self) -> None:
-        """Called from the detector thread when 'Hey PAI' is heard."""
-        self.wake(reason="wake word")
+        """Legacy 0-arg callback fallback."""
+        self._on_wake_event({"role": "creator", "phrase": "Hey PAI wake up", "claps": 2})
 
-    def wake(self, reason: str = "wake word") -> None:
-        if self._awake:
+    def _on_wake_event(self, event: dict) -> None:
+        """Handle role-specific phrase + hand-clap wake events from WakeWordThread."""
+        role = str(event.get("role") or "creator").lower()
+        claps = int(event.get("claps") or (2 if role == "creator" else 3))
+        phrase = str(event.get("phrase") or ("Hey PAI wake up" if role == "creator" else "Hey Prosenjit"))
+        audio = event.get("audio")
+
+        if self._security.is_locked():
+            self.ui.write_log("SYS: Wake ignored while session is locked — pass 3D face scan first.")
             return
+
+        if role == "normal":
+            new_mode, changed = self._security.apply_wake_tier("normal")
+            if changed:
+                self._sync_security_ui()
+                self.ui.write_log(
+                    "SYS: Switched to Normal User mode via wake ('Hey Prosenjit' + 3 claps)."
+                )
+            greeting = (
+                "[WAKE EVENT] A Normal User just woke you by saying 'Hey Prosenjit' with 3 claps. "
+                "Respond aloud immediately with one concise, polite sentence welcoming them in "
+                "Normal User mode and ask how you can help."
+            )
+            self.wake(
+                reason=f"Normal User wake ('{phrase}' + {claps} claps)",
+                greeting_prompt=greeting,
+                reconnect_fresh=bool(changed and self.session),
+            )
+            return
+
+        # role == "creator": if session is currently in Normal/voice_mismatch and Creator
+        # 3D face is enrolled, verify Creator face before granting Creator wake.
+        prev_mode = self._security.mode
+        if prev_mode in ("normal", "voice_mismatch") and biometrics.has_creator_face():
+            if self._wake_auth_busy:
+                return
+            self._wake_auth_busy = True
+
+            def _verify_creator_and_wake():
+                try:
+                    self.ui.write_log(
+                        "SYS: Creator wake ('Hey PAI wake up' + 2 claps) — verifying Creator 3D face..."
+                    )
+                    mode_after = self._scan_face_blocking(timeout_secs=6.0, preserve_on_fail=True)
+                    if mode_after not in ("creator", "creator_pending_voice"):
+                        self.ui.write_log(
+                            "SYS: Creator wake denied — 3D face did not match Creator. "
+                            "Normal users say 'Hey Prosenjit' + 3 claps."
+                        )
+                        return
+                    self._finish_creator_wake(
+                        phrase=phrase,
+                        claps=claps,
+                        audio=audio,
+                        reconnect_fresh=(prev_mode != mode_after and self.session is not None),
+                    )
+                finally:
+                    self._wake_auth_busy = False
+
+            threading.Thread(target=_verify_creator_and_wake, daemon=True, name="CreatorWakeAuth").start()
+            return
+
+        self._finish_creator_wake(
+            phrase=phrase,
+            claps=claps,
+            audio=audio,
+            reconnect_fresh=False,
+        )
+
+    def _finish_creator_wake(
+        self,
+        phrase: str,
+        claps: int,
+        audio=None,
+        reconnect_fresh: bool = False,
+    ) -> None:
+        if audio is not None and self._security.needs_voice_verification():
+            try:
+                self._voice_bio_queue.put_nowait(np.asarray(audio, dtype=np.int16).copy())
+            except Exception:
+                pass
+        greeting = (
+            "[WAKE EVENT] The Creator (Prosun) just woke you by saying 'Hey PAI wake up' with 2 claps. "
+            "Respond aloud immediately with one sharp, respectful sentence greeting Prosun / Sir."
+        )
+        self.wake(
+            reason=f"Creator wake ('{phrase}' + {claps} claps)",
+            greeting_prompt=greeting,
+            reconnect_fresh=reconnect_fresh,
+        )
+
+    def _dispatch_wake_greeting(self, prompt_text: str) -> None:
+        loop = getattr(self, "_loop", None)
+        if not loop or not self.session or self.ui.muted:
+            return
+
+        async def _send():
+            try:
+                await asyncio.sleep(0.25)
+                if self.session and self._awake and not self.ui.muted:
+                    await self.session.send_client_content(
+                        turns={"role": "user", "parts": [{"text": prompt_text}]},
+                        turn_complete=True,
+                    )
+            except Exception as e:
+                print(f"[WakeGreeting] {e}")
+
+        try:
+            asyncio.run_coroutine_threadsafe(_send(), loop)
+        except Exception as e:
+            print(f"[WakeGreeting] {e}")
+
+    def wake(
+        self,
+        reason: str = "wake word",
+        greeting_prompt: str | None = None,
+        reconnect_fresh: bool = False,
+    ) -> None:
+        was_awake = self._awake
         self._awake = True
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
+        if self._wake_detector:
+            self._wake_detector.reset_state()
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
-        self.ui.write_log(f"SYS: Awake — {reason}.")
+        if not was_awake or greeting_prompt:
+            self.ui.write_log(f"SYS: Awake — {reason}.")
+        if greeting_prompt:
+            if reconnect_fresh:
+                self._pending_wake_greeting = greeting_prompt
+                self.request_reconnect(keep_context=False, reason=reason)
+            else:
+                self._dispatch_wake_greeting(greeting_prompt)
 
     def sleep(self, reason: str = "timeout") -> None:
         if not self._awake:
             return
         self._awake = False
+        self._pending_wake_greeting = None
+        if self._wake_detector:
+            self._wake_detector.reset_state()
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
-        self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey PAI' to wake me.")
+        self.ui.write_log(
+            f"SYS: Sleeping — {reason}. "
+            "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
+        )
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -791,6 +998,452 @@ class PaiLive:
         if loop and ev is not None:
             loop.call_soon_threadsafe(ev.set)
 
+    # ── Biometric Security (3D Face + Passive Voice) ─────────────────────────
+
+    def _sync_security_ui(self) -> None:
+        try:
+            txt, col_key, tip = self._security.badge_info()
+            self.ui.set_security_badge(txt, col_key, tip)
+            self.ui.set_security_locked_banner(self._security.is_locked(), tip)
+        except Exception:
+            pass
+
+    def _security_get_state(self) -> dict:
+        return {
+            "session": self._security.snapshot(),
+            "profiles": biometrics.list_profiles(),
+            "face_engine_ok": biometrics.is_face_engine_available(),
+        }
+
+    def _security_options_changed(self, require_startup_auth: bool, allow_guest_as_normal: bool) -> None:
+        biometrics.set_security_options(
+            require_startup_auth=require_startup_auth,
+            allow_guest_as_normal=allow_guest_as_normal,
+        )
+        if not require_startup_auth and self._security.is_locked():
+            self._security.refresh_initial_state()
+            self._sync_security_ui()
+            if self.session:
+                self.request_reconnect(keep_context=True, reason="security settings")
+
+    def _security_delete_user(self, name: str) -> None:
+        if biometrics.delete_normal_user(name):
+            self.ui.write_log(f"SYS: Removed normal user biometric profile '{name}'.")
+            if self._security.face_role == "normal" and self._security.user_label == name:
+                self._security.refresh_initial_state()
+                self._sync_security_ui()
+                if self.session:
+                    self.request_reconnect(keep_context=False, reason="profile removed")
+
+    def _security_clear_creator(self) -> None:
+        biometrics.clear_creator_biometrics()
+        self._voice_monitor.reset()
+        self._security.refresh_initial_state()
+        self._sync_security_ui()
+        self.ui.write_log("SYS: Creator biometric profile cleared.")
+        if self.session:
+            self.request_reconnect(keep_context=False, reason="creator biometrics cleared")
+
+    def _scan_face_blocking(self, timeout_secs: float = 12.0, preserve_on_fail: bool = False) -> str:
+        """
+        Open webcam first and run 3D face verification (+ depth relief liveness)
+        to identify Creator vs Normal User.
+        """
+        with self._scan_lock:
+            if not biometrics.has_any_profile():
+                mode = self._security.refresh_initial_state()
+                self._sync_security_ui()
+                return mode
+
+            if not biometrics.is_face_engine_available():
+                self.ui.write_log(
+                    "SYS: 3D Face engine unavailable (install mediapipe / launch via PAI/.venv)."
+                )
+                if not preserve_on_fail:
+                    self._security.apply_face_result(False, "none", "Unavailable", 0.0, False)
+                    self._sync_security_ui()
+                return self._security.mode
+
+            try:
+                import cv2
+            except ImportError:
+                self.ui.write_log("SYS: OpenCV unavailable for startup 3D face scan.")
+                if not preserve_on_fail:
+                    self._security.apply_face_result(False, "none", "Unavailable", 0.0, False)
+                    self._sync_security_ui()
+                return self._security.mode
+
+            self.ui.stop_camera_stream()
+            time.sleep(0.2)
+            self.ui.set_camera_scan_mode(True, "🔍 3D FACE SECURITY SCAN — Look at the camera")
+
+            cap = None
+            matched_info = {"matched": False, "role": "unknown", "name": "Unknown", "score": 0.0}
+            liveness_ok = False
+            prev_gray = None
+            motion_frames = 0
+            streak = 0
+            streak_key = None
+            live_only_frames = 0
+
+            try:
+                cam_idx = _get_camera_index()
+                backend = _cv2_backend()
+                cap = cv2.VideoCapture(cam_idx, backend)
+                if not cap.isOpened():
+                    cap = cv2.VideoCapture(0)
+                if not cap.isOpened():
+                    self.ui.write_log("SYS: Camera could not be opened for 3D face scan.")
+                    if not preserve_on_fail:
+                        self._security.apply_face_result(False, "none", "No Camera", 0.0, False)
+                        self._sync_security_ui()
+                    return self._security.mode
+
+                for _ in range(5):
+                    cap.read()
+
+                with biometrics.Face3DSession() as face_sess:
+                    deadline = time.monotonic() + timeout_secs
+                    while time.monotonic() < deadline:
+                        ret, frame = cap.read()
+                        if not ret or frame is None:
+                            time.sleep(0.05)
+                            continue
+
+                        gray = cv2.cvtColor(cv2.resize(frame, (160, 120)), cv2.COLOR_BGR2GRAY)
+                        if prev_gray is not None:
+                            diff = float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))))
+                            if diff >= 0.45:
+                                motion_frames += 1
+                        prev_gray = gray
+
+                        det = face_sess.process_bgr(frame)
+                        banner = "🔍 3D FACE SCAN — Position face in view..."
+                        accent = (230, 210, 0)
+
+                        if det is not None:
+                            relief = bool(det["metrics"]["is_3d_relief"])
+                            res = biometrics.match_3d_face(det["embedding"])
+                            if res["matched"] and relief:
+                                live_only_frames += 1
+                                key = (res["role"], res["name"])
+                                streak = streak + 1 if key == streak_key else 1
+                                streak_key = key
+                                matched_info = res
+                                liveness_ok = bool(relief and (motion_frames >= 1 or streak >= 3))
+                                tag = "CREATOR" if res["role"] == "creator" else f"NORMAL ({res['name']})"
+                                banner = f"✓ 3D MATCH: {tag} ({res['score']:.0%}) [{streak}/3]"
+                                accent = (90, 255, 130)
+                            elif relief:
+                                live_only_frames += 1
+                                streak = 0
+                                matched_info = res
+                                liveness_ok = True
+                                banner = f"⚠ UNRECOGNIZED 3D FACE ({res['score']:.0%})"
+                                accent = (60, 80, 255)
+                            else:
+                                streak = 0
+                                banner = "⚠ FLAT / INSUFFICIENT 3D DEPTH — Move closer"
+                                accent = (60, 80, 255)
+                        else:
+                            streak = 0
+
+                        jpg = biometrics.draw_3d_scan_overlay(frame, det, banner, accent_bgr=accent)
+                        if jpg:
+                            self.ui.push_scan_frame(jpg)
+
+                        if streak >= 3 and liveness_ok:
+                            time.sleep(0.35)
+                            break
+
+                        opts = biometrics.get_security_options()
+                        if opts["allow_guest_as_normal"] and live_only_frames >= 10 and not matched_info["matched"]:
+                            liveness_ok = True
+                            break
+
+                        time.sleep(0.05)
+            except Exception as e:
+                print(f"[Security] Face scan error: {e}")
+                self.ui.write_log(f"SYS: Face scan error — {e}")
+                if preserve_on_fail:
+                    return self._security.mode
+            finally:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                self.ui.set_camera_scan_mode(False, "")
+
+            if preserve_on_fail and not (
+                matched_info.get("matched")
+                and liveness_ok
+                and matched_info.get("role") == "creator"
+            ):
+                return self._security.mode
+
+            self._voice_monitor.reset()
+            mode = self._security.apply_face_result(
+                matched=bool(matched_info.get("matched")),
+                role=str(matched_info.get("role", "unknown")),
+                name=str(matched_info.get("name", "Unknown")),
+                score=float(matched_info.get("score", 0.0)),
+                liveness_ok=bool(liveness_ok),
+            )
+            self._sync_security_ui()
+
+            if mode == "creator_pending_voice":
+                if biometrics.has_creator_voice():
+                    self.ui.write_log(
+                        f"SYS: 3D Face verified Creator ({matched_info['score']:.0%}) — "
+                        "listening passively for Creator voiceprint."
+                    )
+                else:
+                    self.ui.write_log(
+                        f"SYS: 3D Face verified Creator ({matched_info['score']:.0%}) — "
+                        "enroll Creator Voice in 🛡 SECURITY to unlock Creator tools."
+                    )
+            elif mode == "normal":
+                self.ui.write_log(
+                    f"SYS: Normal User verified via 3D Face ({self._security.user_label}, "
+                    f"{matched_info['score']:.0%}) — lower-priority tasks enabled."
+                )
+            elif mode == "locked":
+                self.ui.write_log(
+                    "SYS: Access locked — unrecognized or missing 3D face. Click RETRY SCAN or open 🛡 SECURITY."
+                )
+            return mode
+
+    def _trigger_face_rescan(self) -> None:
+        def _worker():
+            prev_mode = self._security.mode
+            prev_role = self._security.face_role
+            new_mode = self._scan_face_blocking(12.0)
+            if self.session and new_mode != prev_mode:
+                same_tier = (
+                    prev_role == self._security.face_role
+                    and not self._security.is_locked()
+                    and new_mode != "voice_mismatch"
+                )
+                self.request_reconnect(keep_context=same_tier, reason="security scan")
+        threading.Thread(target=_worker, daemon=True, name="FaceRescanThread").start()
+
+    def _enroll_face(self, role: str, name: str, on_frame=None, on_progress=None) -> tuple[bool, str]:
+        """Capture multi-angle 3D face templates and enroll Creator or Normal User."""
+        if not biometrics.is_face_engine_available():
+            return False, "MediaPipe FaceLandmarker unavailable — launch PAI using PAI/.venv."
+        try:
+            import cv2
+        except ImportError:
+            return False, "OpenCV (cv2) is not installed."
+
+        with self._scan_lock:
+            self.ui.stop_camera_stream()
+            time.sleep(0.2)
+            cap = None
+            samples: list[list[float]] = []
+            target = 8
+            try:
+                cam_idx = _get_camera_index()
+                backend = _cv2_backend()
+                cap = cv2.VideoCapture(cam_idx, backend)
+                if not cap.isOpened():
+                    cap = cv2.VideoCapture(0)
+                if not cap.isOpened():
+                    return False, "Could not open camera."
+                for _ in range(5):
+                    cap.read()
+
+                with biometrics.Face3DSession() as face_sess:
+                    deadline = time.monotonic() + 18.0
+                    last_capture = 0.0
+                    while len(samples) < target and time.monotonic() < deadline:
+                        ret, frame = cap.read()
+                        if not ret or frame is None:
+                            time.sleep(0.05)
+                            continue
+                        det = face_sess.process_bgr(frame)
+                        now = time.monotonic()
+                        status = f"ENROLL {role.upper()}: Look at camera ({len(samples)}/{target})"
+                        accent = (230, 210, 0)
+                        if det is not None:
+                            if det["metrics"]["is_3d_relief"]:
+                                if now - last_capture >= 0.30:
+                                    samples.append(det["embedding"])
+                                    last_capture = now
+                                    if on_progress:
+                                        on_progress(len(samples) / target, f"Captured 3D sample {len(samples)}/{target}")
+                                status = f"✓ 3D CAPTURED {len(samples)}/{target} — turn slightly"
+                                accent = (90, 255, 130)
+                            else:
+                                status = "⚠ Move closer — need clear 3D facial depth"
+                                accent = (60, 80, 255)
+                        jpg = biometrics.draw_3d_scan_overlay(frame, det, status, accent_bgr=accent)
+                        if jpg and on_frame:
+                            on_frame(jpg)
+                        time.sleep(0.04)
+            except Exception as e:
+                return False, f"3D face capture failed: {e}"
+            finally:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+
+        if len(samples) < 4:
+            return False, "Could not capture enough 3D face samples. Ensure good lighting and look at the camera."
+
+        # Prevent enrolling the same person under both Creator and Normal User roles
+        probe = biometrics.match_3d_face(samples[0])
+        if role == "normal" and probe["matched"] and probe["role"] == "creator":
+            return False, (
+                "This 3D face matches the enrolled Creator. Use a different person for "
+                "Normal User (or clear Creator first to test Normal mode)."
+            )
+        if role == "creator" and probe["matched"] and probe["role"] == "normal":
+            return False, (
+                f"This 3D face already matches Normal User '{probe['name']}'. Remove that "
+                "Normal User profile first or enroll a different person."
+            )
+
+        prev_mode = self._security.mode
+        biometrics.enroll_face_profile(role, samples, name=name)
+        if role == "creator":
+            self._security.apply_face_result(True, "creator", name or "Creator", 1.0, True)
+        elif self._security.is_locked():
+            self._security.apply_face_result(True, "normal", name or "User", 1.0, True)
+        self._sync_security_ui()
+        self.ui.write_log(f"SYS: Enrolled 3D face profile for {role} ({name or role}) [{len(samples)} samples].")
+        if self.session:
+            same_tier = (prev_mode == self._security.mode)
+            self.request_reconnect(keep_context=same_tier, reason="3D face enrollment")
+        return True, f"Enrolled {len(samples)} 3D face samples for {name or role}."
+
+    def _enroll_voice(self, on_progress=None) -> tuple[bool, str]:
+        """Capture ~5s of natural voiced speech for text-independent Creator voice biometrics."""
+        target_voiced_samples = int(5.0 * SEND_SAMPLE_RATE)
+        collected: list = []
+        voiced_count = 0
+        temp_stream = None
+
+        with self._voice_enroll_lock:
+            self._voice_enroll_chunks = []
+        self._voice_enroll_active = True
+
+        try:
+            if not self._mic_stream_open:
+                def _temp_cb(indata, frames, time_info, status):
+                    with self._voice_enroll_lock:
+                        self._voice_enroll_chunks.append(indata[:, 0].copy())
+
+                _mic_dev = audio_devices.resolve(get_input_device(), "input")
+                try:
+                    temp_stream = sd.InputStream(
+                        samplerate=SEND_SAMPLE_RATE,
+                        channels=CHANNELS,
+                        dtype="int16",
+                        blocksize=CHUNK_SIZE,
+                        device=_mic_dev,
+                        callback=_temp_cb,
+                    )
+                    temp_stream.start()
+                except Exception:
+                    temp_stream = sd.InputStream(
+                        samplerate=SEND_SAMPLE_RATE,
+                        channels=CHANNELS,
+                        dtype="int16",
+                        blocksize=CHUNK_SIZE,
+                        device=None,
+                        callback=_temp_cb,
+                    )
+                    temp_stream.start()
+
+            deadline = time.monotonic() + 15.0
+            while voiced_count < target_voiced_samples and time.monotonic() < deadline:
+                with self._voice_enroll_lock:
+                    batch = self._voice_enroll_chunks[:]
+                    self._voice_enroll_chunks.clear()
+                for ch in batch:
+                    if biometrics.is_voiced_chunk(ch, SEND_SAMPLE_RATE):
+                        collected.append(ch)
+                        voiced_count += ch.size
+                if on_progress:
+                    frac = min(1.0, voiced_count / float(target_voiced_samples))
+                    on_progress(frac, f"Listening for natural speech ({voiced_count / SEND_SAMPLE_RATE:.1f}s / 5.0s)...")
+                time.sleep(0.08)
+        except Exception as e:
+            return False, f"Microphone capture failed: {e}"
+        finally:
+            self._voice_enroll_active = False
+            if temp_stream is not None:
+                try:
+                    temp_stream.stop()
+                    temp_stream.close()
+                except Exception:
+                    pass
+
+        if voiced_count < int(2.0 * SEND_SAMPLE_RATE):
+            return False, "Not enough speech detected. Speak naturally for a few seconds and try again."
+
+        audio = np.concatenate(collected)
+        win_len = int(2.0 * SEND_SAMPLE_RATE)
+        hop = int(1.0 * SEND_SAMPLE_RATE)
+        embs: list[list[float]] = []
+        for start in range(0, max(1, audio.size - win_len + 1), hop):
+            emb = biometrics.extract_voice_embedding(audio[start:start + win_len], SEND_SAMPLE_RATE)
+            if emb is not None:
+                embs.append(emb)
+        if not embs:
+            emb = biometrics.extract_voice_embedding(audio, SEND_SAMPLE_RATE)
+            if emb is not None:
+                embs.append(emb)
+        if not embs:
+            return False, "Could not extract voiceprint features. Try speaking slightly louder."
+
+        biometrics.enroll_creator_voice_profile(embs)
+        self._voice_monitor.reset()
+        if self._security.face_verified and self._security.face_role == "creator":
+            self._security.apply_voice_result(True, 1.0, 0)
+        self._sync_security_ui()
+        self.ui.write_log(f"SYS: Creator passive voiceprint enrolled ({len(embs)} speech windows).")
+        if self.session:
+            self.request_reconnect(keep_context=True, reason="creator voice enrollment")
+        return True, f"Enrolled Creator passive voiceprint ({len(embs)} windows)."
+
+    def _voice_bio_worker(self) -> None:
+        """Background passive speaker verification worker (never blocks audio thread)."""
+        while True:
+            try:
+                chunk = self._voice_bio_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                if not self._security.needs_voice_verification():
+                    continue
+                res = self._voice_monitor.feed(chunk)
+                if res is None:
+                    continue
+                new_mode, changed = self._security.apply_voice_result(
+                    res["matched"], res["score"], res["mismatch_streak"]
+                )
+                self._sync_security_ui()
+                if changed:
+                    if new_mode == "creator":
+                        self.ui.write_log(
+                            f"SYS: Creator passive voice verified ({res['score']:.0%}) — full privileges granted."
+                        )
+                        if self.session:
+                            self.request_reconnect(keep_context=True, reason="creator voice verification")
+                    elif new_mode == "voice_mismatch":
+                        self.ui.write_log(
+                            f"SYS: ⚠ Passive voice mismatch ({res['score']:.0%}) — Creator privileges locked."
+                        )
+                        if self.session:
+                            self.request_reconnect(keep_context=False, reason="voice security hold")
+            except Exception as e:
+                print(f"[Security] Voice worker error: {e}")
+
     def _on_voice_change(self):
         """Voice picker applied.
 
@@ -843,7 +1496,10 @@ class PaiLive:
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey PAI" or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
-            self.ui.write_log("SYS: I'm asleep — say 'Hey PAI' or tap WAKE NOW first.")
+            self.ui.write_log(
+                "SYS: I'm asleep — Creator: 'Hey PAI wake up' + 2 claps | "
+                "Normal: 'Hey Prosenjit' + 3 claps (or tap WAKE NOW)."
+            )
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
@@ -969,8 +1625,13 @@ class PaiLive:
             self._asst_name     = "PAI"
             _user_name = ""
 
-        memory     = load_memory()
-        mem_str    = format_memory_for_prompt(memory)
+        _sec = self._security.snapshot()
+        # Only expose Creator's long-term personal memory when NOT in normal/locked/mismatch mode
+        if _sec["mode"] in ("creator", "creator_pending_voice", "unconfigured"):
+            memory  = load_memory()
+            mem_str = format_memory_for_prompt(memory)
+        else:
+            mem_str = ""
         sys_prompt = _load_system_prompt()
 
         now      = datetime.now()
@@ -985,20 +1646,24 @@ class PaiLive:
         # Address form is a property of the language being spoken, so it is
         # stated as a principle rather than a two-language lookup — the model
         # already knows the respectful register of whatever language it is in.
-        _addr = (f"ADDRESS: Always call the user '{_user_name}'."
-                 if _user_name
-                 else 'ADDRESS: Address the user with the ordinary respectful form '
-                      'for a superior in the language you are currently speaking — '
-                      '"sir" in English, its everyday equivalent in any other '
-                      'language. Never an archaic or aristocratic form, and never '
-                      'the form from a different language than the one you are '
-                      'speaking in this sentence.')
+        if _sec["mode"] == "normal":
+            _addr = f"ADDRESS: Address the user politely as '{_sec['user_label']}'."
+        else:
+            _addr = (f"ADDRESS: Always call the user '{_user_name}'."
+                     if _user_name
+                     else 'ADDRESS: Address the user with the ordinary respectful form '
+                          'for a superior in the language you are currently speaking — '
+                          '"sir" in English, its everyday equivalent in any other '
+                          'language. Never an archaic or aristocratic form, and never '
+                          'the form from a different language than the one you are '
+                          'speaking in this sentence.')
         identity_ctx = (
             f"[IDENTITY]\n"
             f"Your name is {self._asst_name}. "
             f"Always refer to yourself as {self._asst_name}.\n"
             f"{_addr}\n\n"
         )
+        security_ctx = self._security.prompt_context()
 
         # Everything the model is told about *itself* is derived here, not
         # written into prompt.txt: the name comes from config, the platform from
@@ -1020,7 +1685,7 @@ class PaiLive:
             ),
         })
 
-        parts = [time_ctx, identity_ctx]
+        parts = [time_ctx, identity_ctx, security_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -1130,6 +1795,17 @@ class PaiLive:
         print(f"[PAI] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
 
+        allowed, deny_reason = self._security.is_tool_allowed(name)
+        if not allowed:
+            print(f"[Security] 🔒 Blocked '{name}': {deny_reason}")
+            self.ui.write_log(f"SYS: 🔒 Blocked '{name}' ({self._security.mode})")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": deny_reason}
+            )
+
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -1149,7 +1825,27 @@ class PaiLive:
         result = "Done."
 
         try:
-            if name == "recall_memory":
+            if name == "security_status":
+                sec_action = str(args.get("action", "status")).lower().strip()
+                if sec_action == "rescan":
+                    prev_mode = self._security.mode
+                    prev_role = self._security.face_role
+                    new_mode = await loop.run_in_executor(None, lambda: self._scan_face_blocking(12.0))
+                    result = self._security.detailed_status()
+                    if self.session and new_mode != prev_mode:
+                        same_tier = (
+                            prev_role == self._security.face_role
+                            and not self._security.is_locked()
+                            and new_mode != "voice_mismatch"
+                        )
+                        async def _delayed_reconnect(keep=same_tier):
+                            await asyncio.sleep(1.8)
+                            self.request_reconnect(keep_context=keep, reason="security scan")
+                        asyncio.create_task(_delayed_reconnect())
+                else:
+                    result = self._security.detailed_status()
+
+            elif name == "recall_memory":
                 # Local file search: no network, no second model. Kept out of
                 # the executor deliberately — it is a dictionary scan over a few
                 # hundred short strings, and a thread hop would cost more than
@@ -1370,7 +2066,21 @@ class PaiLive:
             if self._ptt_enabled and not self._ptt_held:
                 return
             
+            if self._voice_enroll_active:
+                with self._voice_enroll_lock:
+                    self._voice_enroll_chunks.append(indata[:, 0].copy())
+                try:
+                    self.ui.set_audio_level(_pcm_level(indata))
+                except Exception:
+                    pass
+                return
+
             if not self.ui.muted and not self._phone_active:
+                if self._security.needs_voice_verification():
+                    try:
+                        self._voice_bio_queue.put_nowait(indata[:, 0].copy())
+                    except queue.Full:
+                        pass
                 data = indata.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,
@@ -1419,9 +2129,13 @@ class PaiLive:
                 _mic_stream = _open_mic(None)
 
             with _mic_stream:
+                self._mic_stream_open = True
                 print("[PAI] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
+                try:
+                    while True:
+                        await asyncio.sleep(0.1)
+                finally:
+                    self._mic_stream_open = False
         except Exception as e:
             print(f"[PAI] ❌ Mic: {e}")
             raise
@@ -2011,6 +2725,13 @@ class PaiLive:
             with self._speaking_lock:
                 speaking = self._is_speaking
             if not speaking and not self.ui.muted:
+                if self._security.needs_voice_verification() and not self._voice_enroll_active:
+                    try:
+                        pcm = np.frombuffer(chunk["data"], dtype=np.int16)
+                        if pcm.size:
+                            self._voice_bio_queue.put_nowait(pcm.copy())
+                    except Exception:
+                        pass
                 try:
                     self.out_queue.put_nowait(chunk)
                 except asyncio.QueueFull:
@@ -2084,15 +2805,42 @@ class PaiLive:
             from dashboard.server import DashboardServer
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
-            asyncio.create_task(self._dashboard.serve())
+            _dash_task = asyncio.create_task(self._dashboard.serve())
+
+            def _on_dash_done(t: asyncio.Task):
+                if t.cancelled():
+                    return
+                exc = t.exception()
+                if exc is not None:
+                    print(f"[Dashboard] Server crashed: {exc}")
+                    self.ui.write_log(f"SYS: Remote dashboard failed to start: {exc}")
+                    self._dashboard = None
+
+            _dash_task.add_done_callback(_on_dash_done)
             # Runs for the whole lifetime, not just inside an active session
             asyncio.create_task(self._process_dashboard_commands())
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
+        # ── Startup Biometric Camera Check ───────────────────────────────────
+        # Always open the camera FIRST on launch when profiles are enrolled so
+        # PAI verifies Creator vs Normal User before starting the live session.
+        if self._security.mode == "locked":
+            self.ui.set_state("THINKING")
+            self.ui.write_log("SYS: Startup security — opening camera for 3D face scan...")
+            await asyncio.to_thread(self._scan_face_blocking, 12.0)
+        elif self._security.mode == "unconfigured":
+            self.ui.write_log(
+                "SYS: Security setup — open ◈ SETUP → 🛡 SECURITY to enroll Creator 3D Face + Voice."
+            )
+
         while True:
             try:
+                while self._security.is_locked():
+                    self.ui.set_state("SLEEPING")
+                    await asyncio.sleep(0.3)
+
                 print("[PAI] Connecting...")
                 self.ui.set_state("THINKING")
                 # Pick the rung to open the conversation on. A model resting
@@ -2138,13 +2886,25 @@ class PaiLive:
                         # is the whole point, and it is invisible otherwise.
                         self.ui.write_log("SYS: Reconnected — conversation restored.")
 
-                    # Wake word: if enabled, come up ASLEEP (mic gated, silent)
-                    # until the user says "Hey PAI" or taps wake in the UI.
-                    if self._wake_enabled:
+                    # Wake word: if enabled, come up ASLEEP (mic gated, silent) unless
+                    # reconnecting immediately on a verified wake-role transition.
+                    if self._pending_wake_greeting:
+                        self._ensure_wake_detector()
+                        _wake_prompt = self._pending_wake_greeting
+                        self._pending_wake_greeting = None
+                        self._awake = True
+                        self._last_user_speech = time.monotonic()
+                        self.ui.set_state("LISTENING" if not self.ui.muted else "SLEEPING")
+                        self.ui.write_log("SYS: PAI online.")
+                        self._dispatch_wake_greeting(_wake_prompt)
+                    elif self._wake_enabled:
                         self._ensure_wake_detector()
                         self._awake = False
                         self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: PAI online — sleeping. Say 'Hey PAI' to wake me.")
+                        self.ui.write_log(
+                            "SYS: PAI online — sleeping. "
+                            "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
+                        )
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
