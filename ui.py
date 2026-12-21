@@ -67,6 +67,18 @@ except Exception:      # pragma: no cover — falls back to legacy _paint_core
     ReactorOrb = None
     _ORB_BG = None
 
+from core.holo_widgets import (
+    HoloActivityLogWidget,
+    HoloFileDropWidget,
+    HoloIdentityCard,
+    HoloRadialButton,
+    HoloSysMonitorWidget,
+    HoloVideoWidget,
+    HoloWorldClockWidget,
+    StarkArcGauge,
+)
+from core.holo_3d_viewer import HoloImageStudioWidget
+
 
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -730,6 +742,129 @@ class HudCanvas(QWidget):
             return qcol(C.PRI), qcol(C.GREEN)
         return qcol(C.PRI), qcol(C.PRI_DIM)
 
+    def _paint_stark_visor(self, p: QPainter, W: float, H: float,
+                           cx: float, cy: float, r: float) -> None:
+        """Cinema-grade Iron Man / J.A.R.V.I.S. optical visor field linking core to widgets."""
+        pri = qcol(C.PRI)
+        gold = QColor("#ffb347")
+        t = self._core_phase
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Subtle outer vignette tint keeping the desktop transparent in the center
+        rad_bg = QRadialGradient(cx, cy, max(W, H) * 0.65)
+        rad_bg.setColorAt(0.0, QColor(pri.red(), pri.green(), pri.blue(), 14))
+        rad_bg.setColorAt(0.55, QColor(2, 10, 20, 22))
+        rad_bg.setColorAt(1.0, QColor(0, 4, 10, 72))
+        p.fillRect(QRectF(0, 0, W, H), rad_bg)
+
+        # Concentric optical rangefinder arcs expanding across the visor
+        for mult, alpha, style, width in (
+            (1.18, 52, Qt.PenStyle.SolidLine, 0.9),
+            (1.42, 34, Qt.PenStyle.DashLine, 0.8),
+            (1.72, 22, Qt.PenStyle.SolidLine, 0.7),
+            (2.08, 16, Qt.PenStyle.DotLine, 0.8),
+        ):
+            rr = r * mult
+            if rr < max(W, H):
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), alpha), width, style))
+                p.drawEllipse(QPointF(cx, cy), rr, rr)
+
+        # Slowly counter-rotating segmented visor compass arcs
+        ring_r = r * 1.32
+        arc_rect = QRectF(cx - ring_r, cy - ring_r, ring_r * 2, ring_r * 2)
+        p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 92), 1.4))
+        deg0 = (t * 8.0) % 360.0
+        for k in range(4):
+            p.drawArc(arc_rect, int((deg0 + k * 90.0) * 16), int(34 * 16))
+
+        ring_r2 = r * 1.56
+        arc_rect2 = QRectF(cx - ring_r2, cy - ring_r2, ring_r2 * 2, ring_r2 * 2)
+        p.setPen(QPen(QColor(gold.red(), gold.green(), gold.blue(), 68), 1.0))
+        deg1 = (-t * 5.0) % 360.0
+        for k in range(6):
+            p.drawArc(arc_rect2, int((deg1 + k * 60.0) * 16), int(18 * 16))
+
+        # Compass degree ticks along the visor ring
+        tick_r0 = r * 1.24
+        for deg in range(0, 360, 10):
+            ang = math.radians(deg)
+            major = (deg % 30 == 0)
+            tick_r1 = tick_r0 + (8.0 if major else 4.0)
+            p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 80 if major else 38),
+                          1.1 if major else 0.7))
+            p.drawLine(
+                QPointF(cx + math.cos(ang) * tick_r0, cy + math.sin(ang) * tick_r0),
+                QPointF(cx + math.cos(ang) * tick_r1, cy + math.sin(ang) * tick_r1),
+            )
+
+        # Horizontal optical axis crosshair hairlines stretching toward margins
+        gap = r * 1.38
+        p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 38), 0.7))
+        p.drawLine(QPointF(18, cy), QPointF(max(18, cx - gap), cy))
+        p.drawLine(QPointF(min(W - 18, cx + gap), cy), QPointF(W - 18, cy))
+        p.drawLine(QPointF(cx, 12), QPointF(cx, max(12, cy - r * 1.28)))
+
+        # Subtle vertical elevation pitch ladder near mid-margins
+        for side in (-1, 1):
+            lx = cx + side * min(W * 0.25, r * 1.72)
+            for off in range(-90, 95, 30):
+                yy = cy + off
+                tw = 10.0 if off == 0 else 5.0
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 55 if off == 0 else 28), 0.8))
+                p.drawLine(QPointF(lx, yy), QPointF(lx + side * tw, yy))
+
+        # Dynamic optical leader tether lines linking visible docked widgets -> core!
+        win = self.window()
+        widgets = getattr(win, "_holo_widgets", ()) if win is not None else ()
+        for hw in widgets[:4]:  # SYS.01, ENV.02, LOG.03, IO.04
+            try:
+                if not hw.isVisible() or getattr(hw, "_popped_out", False):
+                    continue
+                g = hw.geometry()
+                tl = self.mapFrom(win.centralWidget(), g.topLeft())
+                br = self.mapFrom(win.centralWidget(), g.bottomRight())
+                w_cx = (tl.x() + br.x()) * 0.5
+                w_cy = (tl.y() + br.y()) * 0.5
+                ax = br.x() if w_cx < cx else tl.x()
+                ay = tl.y() + min((br.y() - tl.y()) * 0.42, 72.0)
+
+                ang = math.atan2(ay - cy, ax - cx)
+                rx = cx + math.cos(ang) * (r * 1.22)
+                ry = cy + math.sin(ang) * (r * 1.22)
+
+                elbow_x = ax + (28.0 if w_cx < cx else -28.0)
+                elbow_y = ay
+                path = QPainterPath(QPointF(ax, ay))
+                path.lineTo(QPointF(elbow_x, elbow_y))
+                path.lineTo(QPointF(rx, ry))
+
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 34), 3.0))
+                p.drawPath(path)
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 115), 0.9))
+                p.drawPath(path)
+
+                # Glowing anchor nodes at widget edge & reactor rangefinder ring
+                p.setBrush(gold)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(ax, ay), 2.5, 2.5)
+                p.setBrush(pri)
+                p.drawEllipse(QPointF(rx, ry), 2.5, 2.5)
+            except Exception:
+                continue
+
+        # Subtle sweeping optical scan beam (very faint)
+        sweep_x = ((t * 42.0) % (W + 240.0)) - 120.0
+        beam = QLinearGradient(sweep_x - 70.0, 0, sweep_x + 70.0, 0)
+        beam.setColorAt(0.0, QColor(pri.red(), pri.green(), pri.blue(), 0))
+        beam.setColorAt(0.5, QColor(pri.red(), pri.green(), pri.blue(), 12))
+        beam.setColorAt(1.0, QColor(pri.red(), pri.green(), pri.blue(), 0))
+        p.fillRect(QRectF(0, 0, W, H), beam)
+
+        p.restore()
+
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
         """Draw the reactor at (cx, cy) with outer radius r, using the whole
@@ -892,6 +1027,13 @@ class HudCanvas(QWidget):
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
+        # ── Unified Stark Optical Visor Field (unites core + floating widgets) ──
+        _band_t_v = 8.0
+        _band_h_v = max(60.0, (cy + fw * 0.40) - 10.0 - _band_t_v)
+        _visor_cy = _band_t_v + _band_h_v * 0.515
+        _visor_r = min(W * 0.320, _band_h_v * 0.340)
+        self._paint_stark_visor(p, W, H, cx, _visor_cy, _visor_r)
+
         if not _use_orb:
             # grid dots — blitted from a cached layer; rebuilt only when the size
             # or the theme's ghost colour changes (so live re-theming still works).
@@ -977,7 +1119,7 @@ class HudCanvas(QWidget):
             sym = "●" if self._blink else "○"
             txt, col = f"{sym}  {self.state}", qcol(C.PRI)
         p.setPen(QPen(col, 1))
-        p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        p.setFont(QFont("Bahnschrift", 11, QFont.Weight.Bold))
         p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
 
         # waveform — reacts to the real audio level (mic while listening,
@@ -1604,18 +1746,18 @@ class _DropCanvas(QWidget):
         cx, cy = W / 2, H / 2
         col = qcol(C.PRI_DIM if not hover else C.PRI)
         p.setPen(QPen(col, 2)); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(QPointF(cx, cy - 14), QPointF(cx, cy + 4))
-        p.drawLine(QPointF(cx - 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx + 8, cy - 6), QPointF(cx, cy - 14))
-        p.drawLine(QPointF(cx - 14, cy + 4), QPointF(cx + 14, cy + 4))
-        p.setFont(QFont("Courier New", 8))
-        p.setPen(QPen(qcol(C.PRI_DIM if not hover else C.TEXT), 1))
-        p.drawText(QRectF(0, cy + 8, W, 16), Qt.AlignmentFlag.AlignCenter,
-                   "Drop file here  or  Click to Browse")
-        p.setFont(QFont("Courier New", 7))
-        p.setPen(QPen(qcol("#1a4a5a"), 1))
-        p.drawText(QRectF(0, cy + 24, W, 14), Qt.AlignmentFlag.AlignCenter,
-                   "Images · Video · Audio · PDF · Docs · Code · Data")
+        p.drawLine(QPointF(cx, cy - 16), QPointF(cx, cy + 2))
+        p.drawLine(QPointF(cx - 8, cy - 8), QPointF(cx, cy - 16))
+        p.drawLine(QPointF(cx + 8, cy - 8), QPointF(cx, cy - 16))
+        p.drawLine(QPointF(cx - 16, cy + 2), QPointF(cx + 16, cy + 2))
+        p.setFont(QFont("Bahnschrift", 8, QFont.Weight.Bold))
+        p.setPen(QPen(qcol(C.TEXT if hover else C.PRI), 1))
+        p.drawText(QRectF(8, cy + 9, W - 16, 16), Qt.AlignmentFlag.AlignCenter,
+                   "DROP FILE OR CLICK TO BROWSE")
+        p.setFont(QFont("Consolas", 6, QFont.Weight.Bold))
+        p.setPen(QPen(qcol(C.TEXT_DIM if not hover else C.TEXT_MED), 1))
+        p.drawText(QRectF(8, cy + 25, W - 16, 14), Qt.AlignmentFlag.AlignCenter,
+                   "IMG · VID · PDF · DOC · CODE · DATA")
 
     def _paint_drag_over(self, p, W, H):
         cx, cy = W / 2, H / 2
@@ -3061,13 +3203,18 @@ class PluginSettingsOverlay(QWidget):
 
 
 class SecurityLockBanner(QWidget):
-    """Floating HUD banner shown while biometric access is locked."""
+    """Floating HUD banner shown while biometric access is locked.
+
+    SECURITY SETUP is shown ONLY on a fresh install (``first_time=True``).
+    After initial enrollment, returning users see only RETRY 3D FACE SCAN and
+    manage security from Settings (⚙) → Security & Biometrics.
+    """
 
     retry_clicked = pyqtSignal()
     setup_clicked = pyqtSignal()
     _OW = 430
 
-    def __init__(self, detail: str = "", parent=None):
+    def __init__(self, detail: str = "", first_time: bool = False, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -3082,14 +3229,19 @@ class SecurityLockBanner(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
 
-        hdr = QLabel("🔒  BIOMETRIC ACCESS LOCKED")
+        hdr = QLabel("🔒  BIOMETRIC ACCESS LOCKED" if not first_time else "🛡  FIRST-TIME SECURITY SETUP")
         hdr.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.RED}; background: transparent;")
+        hdr.setStyleSheet(f"color: {C.RED if not first_time else C.PRI}; background: transparent;")
         hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(hdr)
 
         self._detail_lbl = QLabel(
-            detail or "3D face verification did not recognize an enrolled user."
+            detail or (
+                "Welcome to P.A.I. Complete one-time Security Setup to enroll your profile."
+                if first_time else
+                "3D face verification did not recognize an enrolled user. "
+                "To manage biometrics later, open Settings (⚙) → Security & Biometrics."
+            )
         )
         self._detail_lbl.setWordWrap(True)
         self._detail_lbl.setFont(QFont("Courier New", 8))
@@ -3098,43 +3250,45 @@ class SecurityLockBanner(QWidget):
         lay.addWidget(self._detail_lbl)
 
         row = QHBoxLayout(); row.setSpacing(8)
-        retry_btn = QPushButton("🔍  RETRY 3D FACE SCAN")
-        retry_btn.setFixedHeight(32)
-        retry_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        retry_btn.setStyleSheet(f"""
-            QPushButton {{ background: rgba(0, 212, 255, 0.10); color: {C.PRI};
-                border: 1px solid {C.PRI}; border-radius: 3px; }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; }}
-        """)
-        retry_btn.clicked.connect(self.retry_clicked.emit)
-        row.addWidget(retry_btn)
-
-        setup_btn = QPushButton("🛡  SECURITY SETUP")
-        setup_btn.setFixedHeight(32)
-        setup_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
-        setup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        setup_btn.setStyleSheet(f"""
-            QPushButton {{ background: transparent; color: {C.TEXT_MED};
-                border: 1px solid {C.BORDER_B}; border-radius: 3px; }}
-            QPushButton:hover {{ color: {C.TEXT}; border-color: {C.PRI}; }}
-        """)
-        setup_btn.clicked.connect(self.setup_clicked.emit)
-        row.addWidget(setup_btn)
+        if not first_time:
+            retry_btn = QPushButton("🔍  RETRY 3D FACE SCAN")
+            retry_btn.setFixedHeight(32)
+            retry_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+            retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            retry_btn.setStyleSheet(f"""
+                QPushButton {{ background: rgba(0, 212, 255, 0.10); color: {C.PRI};
+                    border: 1px solid {C.PRI}; border-radius: 3px; }}
+                QPushButton:hover {{ background: {C.PRI_GHO}; }}
+            """)
+            retry_btn.clicked.connect(self.retry_clicked.emit)
+            row.addWidget(retry_btn)
+        else:
+            setup_btn = QPushButton("🛡  SECURITY SETUP")
+            setup_btn.setFixedHeight(32)
+            setup_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+            setup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            setup_btn.setStyleSheet(f"""
+                QPushButton {{ background: rgba(0, 212, 255, 0.12); color: {C.PRI};
+                    border: 1px solid {C.PRI}; border-radius: 3px; }}
+                QPushButton:hover {{ background: {C.PRI_GHO}; }}
+            """)
+            setup_btn.clicked.connect(self.setup_clicked.emit)
+            row.addWidget(setup_btn)
         lay.addLayout(row)
         self.adjustSize()
 
 
 class SecurityOverlay(QWidget):
-    """Floating overlay — enroll Creator (3D Face + Passive Voice) & Normal Users (3D Face)."""
+    """Floating overlay — enroll Creator (3D Face + Passive Voice), Normal Users, & Identity Profile."""
 
     _frame_sig    = pyqtSignal(bytes)
     _progress_sig = pyqtSignal(float, str)
     _done_sig     = pyqtSignal(bool, str)
-    _OW           = 490
+    _OW           = 520
 
     def __init__(self, get_state_cb, enroll_face_cb, enroll_voice_cb,
-                 rescan_cb, options_cb, delete_user_cb, clear_creator_cb, parent=None):
+                 rescan_cb, options_cb, delete_user_cb, clear_creator_cb,
+                 save_profile_cb=None, parent=None):
         super().__init__(parent)
         self._get_state     = get_state_cb
         self._enroll_face   = enroll_face_cb
@@ -3143,6 +3297,8 @@ class SecurityOverlay(QWidget):
         self._options_cb    = options_cb
         self._delete_cb     = delete_user_cb
         self._clear_creator = clear_creator_cb
+        self._save_profile  = save_profile_cb
+        self._photo_bytes: bytes | None = None
         self._busy          = False
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -3269,6 +3425,76 @@ class SecurityOverlay(QWidget):
                 "⚠ MediaPipe 3D Face engine not available in this Python.\n"
                 "Launch PAI using PAI\\.venv\\Scripts\\pythonw.exe.", 8, color=C.RED))
 
+        # ── User Identity Profile Form (Name, Sex, Weight, Height, Photo) ────
+        self._body.addWidget(self._lbl("USER IDENTITY PROFILE  (SHOWN ON HOLO CARD AFTER SCAN)", 9, True, C.PRI))
+        _in_qss = (
+            f"QLineEdit, QComboBox {{ background: #000d12; color: {C.TEXT}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 3px; padding: 2px 6px; }}"
+        )
+        form_r1 = QHBoxLayout(); form_r1.setSpacing(6)
+        self._pf_role = QComboBox()
+        self._pf_role.addItems(["creator", "normal"])
+        self._pf_role.setFixedSize(88, 26)
+        self._pf_role.setFont(QFont("Courier New", 8))
+        self._pf_role.setStyleSheet(_in_qss)
+        form_r1.addWidget(self._pf_role)
+
+        self._pf_name = QLineEdit()
+        self._pf_name.setPlaceholderText("Full Name")
+        self._pf_name.setText(str(cr.get("name") or ""))
+        self._pf_name.setFixedHeight(26)
+        self._pf_name.setFont(QFont("Courier New", 8))
+        self._pf_name.setStyleSheet(_in_qss)
+        form_r1.addWidget(self._pf_name, 1)
+
+        self._pf_sex = QComboBox()
+        self._pf_sex.setEditable(True)
+        self._pf_sex.addItems(["", "Male", "Female", "Other"])
+        self._pf_sex.setCurrentText(str(cr.get("sex") or ""))
+        self._pf_sex.setFixedSize(96, 26)
+        self._pf_sex.setFont(QFont("Courier New", 8))
+        self._pf_sex.setStyleSheet(_in_qss)
+        form_r1.addWidget(self._pf_sex)
+        self._body.addLayout(form_r1)
+
+        form_r2 = QHBoxLayout(); form_r2.setSpacing(6)
+        self._pf_weight = QLineEdit()
+        self._pf_weight.setPlaceholderText("Weight (e.g. 68 kg)")
+        self._pf_weight.setText(str(cr.get("weight") or ""))
+        self._pf_weight.setFixedHeight(26)
+        self._pf_weight.setFont(QFont("Courier New", 8))
+        self._pf_weight.setStyleSheet(_in_qss)
+        form_r2.addWidget(self._pf_weight, 1)
+
+        self._pf_height = QLineEdit()
+        self._pf_height.setPlaceholderText("Height (e.g. 175 cm)")
+        self._pf_height.setText(str(cr.get("height") or ""))
+        self._pf_height.setFixedHeight(26)
+        self._pf_height.setFont(QFont("Courier New", 8))
+        self._pf_height.setStyleSheet(_in_qss)
+        form_r2.addWidget(self._pf_height, 1)
+
+        b_photo = self._btn("🖼 PHOTO", C.PRI, C.PRI_GHO)
+        b_photo.setFixedHeight(26)
+        b_photo.clicked.connect(self._pick_profile_photo)
+        form_r2.addWidget(b_photo)
+
+        b_save_pf = self._btn("✓ SAVE", C.GREEN, "#001a08")
+        b_save_pf.setFixedHeight(26)
+        b_save_pf.clicked.connect(self._save_profile_form)
+        form_r2.addWidget(b_save_pf)
+        self._body.addLayout(form_r2)
+
+        self._pf_photo_lbl = self._lbl(
+            "Photo enrolled (encrypted vault)." if cr.get("has_photo") else "No photo selected yet — optional.",
+            7, color=C.TEXT_DIM,
+        )
+        self._body.addWidget(self._pf_photo_lbl)
+
+        sep0 = QFrame(); sep0.setFrameShape(QFrame.Shape.HLine)
+        sep0.setStyleSheet(f"color: {C.BORDER}; margin: 4px 0;")
+        self._body.addWidget(sep0)
+
         # ── Creator section (3D Face + Passive Voice) ────────────────────────
         self._body.addWidget(self._lbl("CREATOR ACCESS  (3D FACE + PASSIVE VOICE)", 9, True, C.GREEN))
         self._body.addWidget(self._lbl(
@@ -3357,6 +3583,34 @@ class SecurityOverlay(QWidget):
         prow.addWidget(b_gst)
         self._body.addLayout(prow)
         self._body.addStretch(1)
+
+    def _pick_profile_photo(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Profile Photo", str(Path.home()),
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if not path:
+            return
+        try:
+            self._photo_bytes = Path(path).read_bytes()
+            self._pf_photo_lbl.setText(f"Selected photo: {Path(path).name} ({len(self._photo_bytes) // 1024} KB)")
+        except Exception as e:
+            self._pf_photo_lbl.setText(f"Could not read photo: {e}")
+
+    def _save_profile_form(self):
+        role = self._pf_role.currentText().strip().lower()
+        name = self._pf_name.text().strip() or ("Creator" if role == "creator" else "User")
+        sex = self._pf_sex.currentText().strip()
+        weight = self._pf_weight.text().strip()
+        height = self._pf_height.text().strip()
+        if self._save_profile:
+            ok, msg = self._save_profile(role, name, sex, weight, height, self._photo_bytes)
+            self._status_lbl.setText(("✓ " if ok else "⚠ ") + msg)
+            self._status_lbl.setStyleSheet(f"color: {C.GREEN if ok else C.RED}; background: transparent;")
+            self._status_lbl.show()
+            if ok:
+                self._photo_bytes = None
+        self._rebuild_body()
 
     def _start_face_enroll(self, role: str, name: str):
         if self._busy or not self._enroll_face:
@@ -3687,9 +3941,14 @@ class MainWindow(QMainWindow):
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
     _sec_sig        = pyqtSignal(str, str, str)             # (badge_text, color_key, tooltip)
     _scan_mode_sig  = pyqtSignal(bool, str)                 # (active, header_label)
-    _sec_lock_sig   = pyqtSignal(bool, str)                 # (locked, detail)
+    _sec_lock_sig   = pyqtSignal(bool, str, bool)           # (locked, detail, first_time)
     _widget_mode_sig = pyqtSignal(bool, str)                # (enter_widget, task_label)
     _dev_mode_sig   = pyqtSignal(bool, str)                 # (enabled, workspace)
+    _id_card_sig    = pyqtSignal(dict)                      # verified user holo ID card
+    _holo_open_sig  = pyqtSignal(str, str)                  # (image_path, generate_prompt)
+    _holo_close_sig = pyqtSignal()
+    _holo_gest_sig  = pyqtSignal(bool)
+    _holo_tf_sig    = pyqtSignal(object)                    # dict{zoom,explode,yaw,pitch}
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -3744,6 +4003,7 @@ class MainWindow(QMainWindow):
         self.on_security_options_changed = None
         self.on_security_delete_user     = None
         self.on_security_clear_creator   = None
+        self.on_security_save_profile    = None
         self._sec_lock_banner: SecurityLockBanner | None = None
         self._sec_overlay: SecurityOverlay | None = None
         self._muted            = False
@@ -3764,10 +4024,10 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        self._left_panel = self._build_left_panel()
-        body.addWidget(self._left_panel, stretch=0)
-
-        # Center column: HUD + resizable content panel via QSplitter
+        # Center column fills the entire window so floating holographic widgets
+        # hover directly over the translucent canvas around PAI's face / orb.
+        self._left_panel = None
+        self._right_panel = None
         self.hud = HudCanvas(face_path, _display)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._content_panel = self._build_content_panel()
@@ -3950,19 +4210,137 @@ class MainWindow(QMainWindow):
         self._center_split.setCollapsible(0, False)
         body.addWidget(self._center_split, stretch=5)
 
-        self._right_panel = self._build_right_panel()
-        body.addWidget(self._right_panel, stretch=0)
-
         root.addLayout(body, stretch=1)
         root.addWidget(self._build_footer())
 
-        # Quick-access drawer (floating overlay, built after central widget layout is done)
+        # ── Floating Holographic Widgets (mounted over central canvas) ───────
+        cw = self.centralWidget()
+        _pal_fn = current_palette
+
+        self._bar_cpu = StarkArcGauge("CPU", C.PRI, palette_fn=_pal_fn, size=76)
+        self._bar_mem = StarkArcGauge("MEM", "#ffb347", palette_fn=_pal_fn, size=76)
+        self._bar_net = StarkArcGauge("NET", C.GREEN, palette_fn=_pal_fn, size=76)
+        self._bar_gpu = StarkArcGauge("GPU", "#33e0ff", palette_fn=_pal_fn, size=76)
+        self._bar_tmp = StarkArcGauge("TMP", "#ff5e8a", palette_fn=_pal_fn, size=76)
+
+        info_panel = QWidget()
+        info_panel.setObjectName("PaiInfoPanel")
+        info_panel.setStyleSheet("QWidget#PaiInfoPanel { background: transparent; border: none; }")
+        ip_lay = QVBoxLayout(info_panel)
+        ip_lay.setContentsMargins(0, 0, 0, 0)
+        ip_lay.setSpacing(3)
+        self._uptime_lbl = QLabel("UP --:--")
+        self._uptime_lbl.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        self._uptime_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
+        ip_lay.addWidget(self._uptime_lbl)
+        self._proc_lbl = QLabel("PROC --")
+        self._proc_lbl.setFont(QFont("Consolas", 7))
+        self._proc_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        ip_lay.addWidget(self._proc_lbl)
+        _os_name = {"Windows": "WIN", "Darwin": "macOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
+        _os_lbl = QLabel(f"OS {_os_name}")
+        _os_lbl.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        _os_lbl.setStyleSheet("color: #ffb347; background: transparent; border: none;")
+        ip_lay.addWidget(_os_lbl)
+
+        self._sys_mon_widget = HoloSysMonitorWidget(
+            [self._bar_cpu, self._bar_mem, self._bar_net, self._bar_gpu, self._bar_tmp],
+            info_panel, palette_fn=_pal_fn, parent=cw,
+        )
+        self._sys_mon_widget.show()
+
+        self._world_clock_widget = HoloWorldClockWidget(palette_fn=_pal_fn, parent=cw)
+        self._world_clock_widget.show()
+
+        self._log = LogWidget()
+        self._log_widget = HoloActivityLogWidget(self._log, palette_fn=_pal_fn, parent=cw)
+        self._log_widget.show()
+
+        self._drop_zone = FileDropZone()
+        self._drop_zone.file_selected.connect(self._on_file_selected)
+        self._file_hint = QLabel("No file loaded — drop or click above to upload")
+        self._file_hint.setFont(QFont("Courier New", 7))
+        self._file_hint.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        self._file_hint.setWordWrap(True)
+        self._file_widget = HoloFileDropWidget(
+            self._drop_zone, self._file_hint, palette_fn=_pal_fn, parent=cw,
+        )
+        self._file_widget.show()
+
+        # Floating holographic video widget (keeps face/orb visible!)
+        self._holo_video = HoloVideoWidget(
+            palette_fn=_pal_fn, parent=cw,
+            on_mute_changed=lambda _sound_on: self._sync_mic_for_video(),
+        )
+        self._holo_video.closed.connect(self._on_holo_video_closed)
+
+        # Floating 3D Holographic Image Studio + Finger Gesture widget
+        self._holo_studio = HoloImageStudioWidget(
+            palette_fn=_pal_fn, parent=cw,
+            logger_cb=lambda m: self._log_sig.emit(m),
+        )
+
+        # Animated holographic User Verification Identity Card pop-up
+        self._id_card = HoloIdentityCard(palette_fn=_pal_fn, parent=cw)
+
+        # Sleek bottom-center Stark Command Console
+        self._cmd_bar = QWidget(cw)
+        self._cmd_bar.setObjectName("HoloCmdBar")
+        self._cmd_bar.setStyleSheet(
+            f"QWidget#HoloCmdBar {{ background: {_glass_rgba(C.DARK, 178)}; "
+            f"border: 1px solid {_glass_rgba(C.BORDER_B, 210)}; "
+            f"border-top: 2px solid {_glass_rgba(C.PRI, 220)}; border-radius: 2px; }}"
+        )
+        _cb_lay = QHBoxLayout(self._cmd_bar)
+        _cb_lay.setContentsMargins(10, 4, 6, 4)
+        _cb_lay.addLayout(self._build_input_row())
+        self._cmd_bar.setFixedSize(370, 40)
+        self._cmd_bar.show()
+
+        # Two signature circular holographic radial split buttons:
+        #   1. Audio origin -> detaches [Mute] and [Interrupt]
+        #   2. HUD origin   -> detaches [Animated Face] and [Reactor Core]
+        self._audio_radial = HoloRadialButton(
+            origin_icon="audio",
+            origin_tip="Audio controls — click to expand Mute & Interrupt",
+            sat_a=("mic", "Mute", self._toggle_mute),
+            sat_b=("stop", "Interrupt", self._do_interrupt),
+            angles_deg=(-134.0, -56.0),
+            radius=70.0,
+            palette_fn=_pal_fn,
+            parent=cw,
+        )
+        self._audio_radial.set_sat_meta(0, accent=C.GREEN)
+        self._audio_radial.set_sat_meta(1, accent="#ff4466")
+        self._audio_radial.show()
+
+        self._hud_radial = HoloRadialButton(
+            origin_icon="hud",
+            origin_tip="HUD mode — click to switch Animated Face / Reactor Core",
+            sat_a=("face", "Face HUD", lambda: self._set_hud_style("face")),
+            sat_b=("core", "Reactor", lambda: self._set_hud_style("core")),
+            angles_deg=(-124.0, -46.0),
+            radius=70.0,
+            palette_fn=_pal_fn,
+            parent=cw,
+        )
+        self._hud_radial.show()
+
+        self._holo_widgets = [
+            self._sys_mon_widget,
+            self._world_clock_widget,
+            self._log_widget,
+            self._file_widget,
+            self._holo_video,
+            self._holo_studio,
+        ]
+        self._holo_laid_out = False
+        self._sync_hud_radial_meta()
+
+        # Quick-access drawer (Setup only — Controls drawer removed!)
         self._quick_drawer = self._build_quick_drawer()
-        self._ctrl_drawer = self._build_controls_drawer()
         self._warm_wake_state()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe
-        self._update_brief_btn(_gbe())
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
@@ -3998,6 +4376,11 @@ class MainWindow(QMainWindow):
         self._sec_lock_sig.connect(self._apply_security_lock_banner)
         self._widget_mode_sig.connect(self._set_widget_mode)
         self._dev_mode_sig.connect(self._apply_dev_mode)
+        self._id_card_sig.connect(lambda card: self._id_card.show_profile(card))
+        self._holo_open_sig.connect(self._on_holo_studio_open)
+        self._holo_close_sig.connect(lambda: self._holo_studio.hide())
+        self._holo_gest_sig.connect(lambda en: self._holo_studio.set_gestures(en))
+        self._holo_tf_sig.connect(self._on_holo_studio_transform)
         self._dev_mode_active = False
         self._pre_dev_accent: str | None = None
         self._cam_stop = threading.Event()
@@ -4105,101 +4488,134 @@ class MainWindow(QMainWindow):
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()
 
-    # --- Video in the HUD area ---------------------------------------------
-    #
-    # Everything below runs on the Qt thread. Plugins and the assistant reach it
-    # through the signals above, the same way every other panel is driven, so a
-    # background thread never touches a widget.
+    def _layout_holo_widgets(self, force: bool = False) -> None:
+        cw = self.centralWidget()
+        if cw is None or not hasattr(self, "_sys_mon_widget"):
+            return
+        if cw.width() < _MIN_W or cw.height() < _MIN_H:
+            return
+        W, H = cw.width(), cw.height()
+        if not self._holo_laid_out:
+            force = True
+            self._holo_laid_out = True
+        top_y = 68
+        pad_x = 20
+        bot_margin = 30
+
+        if force:
+            self._sys_mon_widget.adjustSize()
+            self._sys_mon_widget.move(pad_x, top_y)
+        elif not self._sys_mon_widget._popped_out:
+            self._sys_mon_widget._clamp_move(self._sys_mon_widget.pos())
+
+        if force:
+            lh = min(255, max(165, H - top_y - self._sys_mon_widget.height() - bot_margin - 18))
+            self._log_widget.resize(262, lh)
+            self._log_widget.move(pad_x, H - lh - bot_margin)
+        elif not self._log_widget._popped_out:
+            self._log_widget._clamp_move(self._log_widget.pos())
+
+        if force:
+            self._world_clock_widget.resize(292, max(314, self._world_clock_widget.sizeHint().height()))
+            self._world_clock_widget.move(W - self._world_clock_widget.width() - pad_x, top_y)
+        elif not self._world_clock_widget._popped_out:
+            self._world_clock_widget._clamp_move(self._world_clock_widget.pos())
+
+        if force:
+            self._file_widget.adjustSize()
+            self._file_widget.move(
+                W - self._file_widget.width() - pad_x,
+                H - self._file_widget.height() - bot_margin,
+            )
+        elif not self._file_widget._popped_out:
+            self._file_widget._clamp_move(self._file_widget.pos())
+
+        if force and hasattr(self, "_holo_video"):
+            self._holo_video.move((W - self._holo_video.width()) // 2, top_y + 24)
+        if force and hasattr(self, "_holo_studio"):
+            self._holo_studio.move((W - self._holo_studio.width()) // 2, max(top_y, (H - self._holo_studio.height()) // 2))
+
+        if hasattr(self, "_cmd_bar"):
+            cw_bar = min(370, max(240, W - 560))
+            self._cmd_bar.setFixedWidth(cw_bar)
+            cb_x = (W - cw_bar) // 2
+            cb_y = H - self._cmd_bar.height() - 10
+            self._cmd_bar.move(cb_x, cb_y)
+            self._cmd_bar.raise_()
+
+            if hasattr(self, "_hud_radial"):
+                rw, rh = self._hud_radial.width(), self._hud_radial.height()
+                self._hud_radial.move(cb_x - rw // 2 - 58, cb_y + 20 - rh // 2)
+                self._hud_radial.raise_()
+            if hasattr(self, "_audio_radial"):
+                rw, rh = self._audio_radial.width(), self._audio_radial.height()
+                self._audio_radial.move(cb_x + cw_bar - rw // 2 + 58, cb_y + 20 - rh // 2)
+                self._audio_radial.raise_()
+
+    def _toggle_holo_widget(self, w: QWidget) -> None:
+        if w is None:
+            return
+        if w.isVisible():
+            w.hide()
+        else:
+            w.show()
+            w.raise_()
+
+    def _on_holo_video_closed(self) -> None:
+        self._video_on = False
+        self._sync_mic_for_video()
+
+    def _on_holo_studio_open(self, path_str: str, gen_prompt: str) -> None:
+        if gen_prompt:
+            self._holo_studio.generate_async(gen_prompt)
+        elif path_str:
+            self._holo_studio.open_image(path_str)
+        else:
+            self._holo_studio.show()
+            self._holo_studio.raise_()
+
+    def _on_holo_studio_transform(self, tf: object) -> None:
+        if not isinstance(tf, dict):
+            return
+        self._holo_studio.canvas.set_transform(
+            zoom=tf.get("zoom"), explode=tf.get("explode"),
+            yaw=tf.get("yaw"), pitch=tf.get("pitch"),
+        )
+        if tf.get("explode") is not None:
+            self._holo_studio._explode_sl.blockSignals(True)
+            self._holo_studio._explode_sl.setValue(int(max(0.0, min(1.0, float(tf["explode"]))) * 100))
+            self._holo_studio._explode_sl.blockSignals(False)
+
+    # --- Video in floating Holographic Video Widget ------------------------
     def _on_video_open(self, source: str, title: str, muted: bool,
                        audio_source: str = "") -> None:
-        if not HAVE_VIDEO or not self._video_player:
-            self.write_log("SYS: Video playback is not available in this Qt "
-                           "install.")
+        if not HAVE_VIDEO or not hasattr(self, "_holo_video"):
+            self.write_log("SYS: Video playback is not available in this Qt install.")
             return
-        # A video and the live camera cannot share the centre of the HUD.
-        self._cam_stop.set()
-
-        self._video_title.setText(f"▶  {(title or 'VIDEO')[:44].upper()}")
-        self._video_split = bool(audio_source)
-        self._set_video_muted(bool(muted))
-
-        url = (QUrl.fromLocalFile(source) if Path(source).exists()
-               else QUrl(source))
-        self._video_player.setSource(url)
-        if self._video_split:
-            self._video_sound.setSource(QUrl(audio_source))
-        self._hud_cam_stack.setCurrentIndex(2)
         self._video_on = True
-        # Re-run now that the video counts as playing: _set_video_muted ran
-        # before this line and saw no video, so its mic check was a no-op.
+        self._holo_video.open_video(source, title=title, muted=bool(muted), audio_source=audio_source)
         self._sync_mic_for_video()
-        self._video_player.play()
-        if self._video_split:
-            self._video_sound.play()
-            self._video_sync.start()
 
     def _fit_video(self, *_a) -> None:
-        """Size the picture to the panel, keeping its shape."""
-        if not (self._video_item and self._video_widget):
-            return
-        try:
-            native = self._video_item.nativeSize()
-            if native.isEmpty():
-                return
-            view = self._video_widget.viewport().size()
-            scale = min(view.width() / native.width(),
-                        view.height() / native.height())
-            w, h = native.width() * scale, native.height() * scale
-            self._video_item.setSize(QSizeF(w, h))
-            self._video_scene.setSceneRect(0, 0, w, h)
-            self._video_widget.centerOn(self._video_item)
-        except Exception:
-            pass
+        if hasattr(self, "_holo_video"):
+            self._holo_video._fit()
 
     def _on_video_close(self) -> None:
-        if self._video_sync:
-            self._video_sync.stop()
-        for p in (self._video_player, self._video_sound):
-            if p:
-                p.stop()
-                p.setSource(QUrl())
-        self._video_split = False
+        if hasattr(self, "_holo_video"):
+            self._holo_video.stop()
         self._video_on = False
-        self._hud_cam_stack.setCurrentIndex(0)
-        self._sync_mic_for_video()      # gives the microphone back
+        self._sync_mic_for_video()
 
     def _set_video_muted(self, muted: bool) -> None:
-        """Silence whichever output is carrying the sound for this video."""
-        muted = bool(muted)
-        if self._video_audio:
-            # When the sound is a separate stream this player has none, but
-            # muting it too costs nothing and keeps the two paths identical.
-            self._video_audio.setMuted(muted)
-        if self._video_sound_out:
-            self._video_sound_out.setMuted(muted)
-        self._sync_video_mute_btn()
-        self._sync_mic_for_video()
+        if hasattr(self, "_holo_video"):
+            self._holo_video.set_muted(bool(muted))
 
     def _on_video_mute(self, muted: bool) -> None:
         self._set_video_muted(muted)
 
     def _sync_mic_for_video(self) -> None:
-        """Close the microphone while the video is making sound.
-
-        PAI subtracts its OWN output from the microphone — that is what
-        core/echo.py does — but a video plays through a different output
-        entirely, so the guard has never heard of it and the assistant answers
-        the film. There is no arrangement in which an open microphone and a
-        loudspeaker in the same room do not do that.
-
-        So the microphone closes for exactly as long as the sound is on, and
-        opens again by itself the moment it goes off or the video is closed.
-        Only if PAI closed it: a microphone the user muted themselves stays
-        muted, and pressing the mute key during a video hands the decision back
-        to them for good.
-        """
-        sound_on = bool(self._video_on and self._video_sound_out
-                        and not self._video_sound_out.isMuted())
+        hv = getattr(self, "_holo_video", None)
+        sound_on = bool(hv and hv.is_playing() and not hv._muted)
         if sound_on and not self._muted:
             self._video_auto_muted = True
             self._set_muted(True, "The video's sound is on — silence it, close "
@@ -4590,8 +5006,7 @@ class MainWindow(QMainWindow):
         # Quick drawer — reposition if open
         if hasattr(self, '_quick_drawer') and self._quick_drawer.isVisible():
             self._position_quick_drawer()
-        if hasattr(self, '_ctrl_drawer') and self._ctrl_drawer.isVisible():
-            self._position_ctrl_drawer()
+        self._layout_holo_widgets(force=False)
         self._fit_video()
 
     def _update_metrics(self):
@@ -4604,6 +5019,8 @@ class MainWindow(QMainWindow):
         # MEM
         mem = snap["mem"]
         self._bar_mem.set_value(mem, f"{mem:.0f}%")
+        if hasattr(self, "_sys_mon_widget") and hasattr(self._sys_mon_widget, "sparkline"):
+            self._sys_mon_widget.sparkline.push(cpu, mem)
 
         # NET
         net = snap["net"]
@@ -4648,107 +5065,126 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         w = _DragHeader(self)
         w.setObjectName("PaiHeader")
-        w.setFixedHeight(54)
+        w.setFixedHeight(58)
         w.setStyleSheet(
-            f"QWidget#PaiHeader {{ background: {_glass_rgba(C.DARK, 54)}; "
-            f"border-bottom: 1px solid {_glass_rgba(C.BORDER_B, 175)}; }}"
+            f"QWidget#PaiHeader {{ background: {_glass_rgba(C.DARK, 130)}; "
+            f"border-bottom: 1px solid {_glass_rgba(C.BORDER_B, 165)}; }}"
         )
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setContentsMargins(18, 0, 14, 0)
+        lay.setSpacing(0)
 
-        def _badge(txt, color=C.TEXT_MED):
-            l = QLabel(txt)
-            l.setFont(QFont("Courier New", 8))
-            l.setStyleSheet(f"color: {color}; background: transparent;")
-            return l
+        # Symmetrical left / right wing containers guarantee dead-center title!
+        left_wing = QWidget(w)
+        left_wing.setFixedWidth(340)
+        left_wing.setStyleSheet("background: transparent;")
+        ll = QHBoxLayout(left_wing)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(8)
 
-        lay.addWidget(_badge(APP_VERSION, C.PRI_DIM))
-        lay.addSpacing(8)
+        ver = QLabel(f"MARK // {APP_VERSION}")
+        ver.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        ver.setStyleSheet("color: #ffb347; background: transparent; letter-spacing: 1px;")
+        ll.addWidget(ver)
+
         self._drawer_btn = QPushButton("⚙")
         self._drawer_btn.setFixedSize(26, 26)
-        self._drawer_btn.setFont(QFont("Courier New", 11))
+        self._drawer_btn.setFont(QFont("Segoe UI Symbol", 11))
         self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._drawer_btn.setToolTip("Settings & Controls")
         self._drawer_btn.setStyleSheet(f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 4px;
+                background: rgba(4, 24, 38, 160); color: {C.PRI};
+                border: 1px solid {_glass_rgba(C.BORDER_B, 190)}; border-radius: 2px;
             }}
-            QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}
-            QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
+            QPushButton:hover {{ color: #ffb347; border-color: #ffb347; }}
+            QPushButton:checked {{ color: {C.WHITE}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
         """)
         self._drawer_btn.setCheckable(True)
-        self._drawer_btn.setToolTip("Setup — things you set once")
+        self._drawer_btn.setToolTip("Setup — Settings & Biometrics")
         self._drawer_btn.clicked.connect(self._toggle_drawer)
-        lay.addWidget(self._drawer_btn)
+        ll.addWidget(self._drawer_btn)
 
-        # A SECOND drawer, and the split is by how often a thing is touched.
-        #
-        # One panel held twelve buttons: the ones you press once when you set
-        # the assistant up sitting next to the ones you flick on and off every
-        # day. Separating them by that — setup behind ⚙, everyday behind 🎛 —
-        # is what makes each list short enough to read at a glance.
-        self._ctrl_btn = QPushButton("🎛")
-        self._ctrl_btn.setFixedSize(26, 26)
-        self._ctrl_btn.setFont(QFont("Courier New", 11))
-        self._ctrl_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ctrl_btn.setToolTip("Controls — the everyday switches")
-        self._ctrl_btn.setStyleSheet(self._drawer_btn.styleSheet())
-        self._ctrl_btn.setCheckable(True)
-        self._ctrl_btn.clicked.connect(self._toggle_controls)
-        lay.addSpacing(4)
-        lay.addWidget(self._ctrl_btn)
-        lay.addStretch()
+        _wing_l = QFrame(left_wing)
+        _wing_l.setFixedHeight(1)
+        _wing_l.setStyleSheet(f"background: {_glass_rgba(C.PRI, 95)};")
+        ll.addWidget(_wing_l, 1)
+        lay.addWidget(left_wing)
 
-        mid = QVBoxLayout(); mid.setSpacing(1)
+        lay.addStretch(1)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(0)
         _disp = self._assistant_name.upper()
         _header_title = "PROSENJIT" if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT") else _disp
         self._title_lbl = QLabel(_header_title)
         self._title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._title_lbl.setFont(QFont("Courier New", 17, QFont.Weight.Bold))
-        self._title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        self._title_lbl.setFont(QFont("Bahnschrift", 19, QFont.Weight.Bold))
+        self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; letter-spacing: 5px;")
         mid.addWidget(self._title_lbl)
-        _sub_text = ("Practical Assistant Inside"
+
+        _sub_text = ("STARK PROTOCOL  //  PRACTICAL ASSISTANT INSIDE"
                      if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT")
-                     else "Personal AI Assistant")
+                     else "PERSONAL AI INTERFACE")
         self._sub_lbl = QLabel(_sub_text)
         self._sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._sub_lbl.setFont(QFont("Courier New", 7))
-        self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._sub_lbl.setFont(QFont("Consolas", 6, QFont.Weight.Bold))
+        self._sub_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; letter-spacing: 2px;")
         mid.addWidget(self._sub_lbl)
+
         self._dev_beacon = QLabel("[ Dev mode activated ]")
         self._dev_beacon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._dev_beacon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._dev_beacon.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._dev_beacon.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
         self._dev_beacon.setStyleSheet("color: #ff2a44; background: transparent; letter-spacing: 1px;")
         self._dev_beacon.hide()
         mid.addWidget(self._dev_beacon)
         lay.addLayout(mid)
-        lay.addStretch()
 
-        right_col = QVBoxLayout(); right_col.setSpacing(2)
-        self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._clock_lbl.setFont(QFont("Courier New", 14, QFont.Weight.Bold))
-        self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
-        right_col.addWidget(self._clock_lbl)
-        self._date_lbl = QLabel("")
-        self._date_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._date_lbl.setFont(QFont("Courier New", 7))
-        self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
-        right_col.addWidget(self._date_lbl)
-        lay.addLayout(right_col)
+        lay.addStretch(1)
 
-        # Frameless window controls + one-click floating orb widget switch
-        lay.addSpacing(12)
+        right_wing = QWidget(w)
+        right_wing.setFixedWidth(340)
+        right_wing.setStyleSheet("background: transparent;")
+        rl = QHBoxLayout(right_wing)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+
+        _wing_r = QFrame(right_wing)
+        _wing_r.setFixedHeight(1)
+        _wing_r.setStyleSheet(f"background: {_glass_rgba(C.PRI, 95)};")
+        rl.addWidget(_wing_r, 1)
+
+        _pill_qss = f"""
+            QPushButton {{
+                background: rgba(3, 18, 30, 155); color: {C.TEXT};
+                border: none; border-bottom: 2px solid {_glass_rgba(C.PRI, 185)};
+                font-family: "Bahnschrift"; font-size: 7pt; font-weight: bold;
+                padding: 2px 7px; letter-spacing: 1px;
+            }}
+            QPushButton:hover {{ color: #ffb347; border-bottom: 2px solid #ffb347; }}
+        """
+        for _lbl, _tip, _attr in (
+            ("MON", "Toggle Telemetry widget", "_sys_mon_widget"),
+            ("GEO", "Toggle Clock / Calendar / 3D Globe widget", "_world_clock_widget"),
+            ("LOG", "Toggle Stream Log widget", "_log_widget"),
+            ("IO", "Toggle File Uplink widget", "_file_widget"),
+            ("3D", "Open 3D Holographic Image Studio", "_holo_studio"),
+        ):
+            _pb = QPushButton(_lbl)
+            _pb.setFixedHeight(22)
+            _pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            _pb.setToolTip(_tip)
+            _pb.setStyleSheet(_pill_qss)
+            _pb.clicked.connect(lambda _c=False, a=_attr: self._toggle_holo_widget(getattr(self, a, None)))
+            rl.addWidget(_pb)
+
+        rl.addSpacing(8)
         _win_btn_qss = f"""
             QPushButton {{
                 background: transparent; color: {C.TEXT_MED};
-                border: 1px solid transparent; border-radius: 3px;
+                border: 1px solid transparent; border-radius: 2px;
                 font-size: 11px; padding: 0;
             }}
             QPushButton:hover {{
@@ -4756,16 +5192,16 @@ class MainWindow(QMainWindow):
                 border-color: {C.BORDER_B};
             }}
         """
-        _close_qss = f"""
-            QPushButton {{
-                background: transparent; color: {C.TEXT_MED};
-                border: 1px solid transparent; border-radius: 3px;
+        _close_qss = """
+            QPushButton {
+                background: transparent; color: #8ab8cc;
+                border: 1px solid transparent; border-radius: 2px;
                 font-size: 11px; padding: 0;
-            }}
-            QPushButton:hover {{
+            }
+            QPushButton:hover {
                 color: #ffffff; background: rgba(220, 42, 72, 195);
                 border-color: rgba(255, 90, 120, 210);
-            }}
+            }
         """
         for glyph, tip, qss, slot in (
             ("❐", "Switch to floating orb widget", _win_btn_qss, lambda: self._set_widget_mode(True, "")),
@@ -4774,17 +5210,18 @@ class MainWindow(QMainWindow):
             ("✕", "Close P.A.I.", _close_qss, self.close),
         ):
             b = QPushButton(glyph)
-            b.setFixedSize(24, 24)
+            b.setFixedSize(22, 22)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(tip)
             b.setStyleSheet(qss)
             b.clicked.connect(slot)
-            lay.addWidget(b)
+            rl.addWidget(b)
+        lay.addWidget(right_wing)
         return w
 
     def _tick_clock(self):
-        self._clock_lbl.setText(time.strftime("%H:%M:%S"))
-        self._date_lbl.setText(time.strftime("%a %d %b %Y"))
+        # Clock, calendar, 3D globe, location & temperature live inside HoloWorldClockWidget.
+        return
 
     def _build_left_panel(self) -> QWidget:
         w = QWidget()
@@ -5138,22 +5575,14 @@ class MainWindow(QMainWindow):
 
     def _toggle_drawer(self, checked: bool):
         if checked:
-            self._close_controls()
             self._position_quick_drawer()
             self._quick_drawer.show()
             self._quick_drawer.raise_()
         else:
             self._quick_drawer.hide()
 
-    def _toggle_controls(self, checked: bool):
-        if checked:
-            self._close_setup()
-            self._refresh_wake_btns()   # cheap now: the state was warmed at boot
-            self._position_ctrl_drawer()
-            self._ctrl_drawer.show()
-            self._ctrl_drawer.raise_()
-        else:
-            self._ctrl_drawer.hide()
+    def _toggle_controls(self, _checked: bool = False):
+        return
 
     def _close_setup(self):
         if hasattr(self, "_quick_drawer"):
@@ -5162,10 +5591,7 @@ class MainWindow(QMainWindow):
             self._drawer_btn.setChecked(False)
 
     def _close_controls(self):
-        if hasattr(self, "_ctrl_drawer"):
-            self._ctrl_drawer.hide()
-        if hasattr(self, "_ctrl_btn"):
-            self._ctrl_btn.setChecked(False)
+        return
 
     def _place_drawer(self, drawer, left: int):
         _W = 220
@@ -5189,31 +5615,35 @@ class MainWindow(QMainWindow):
             self._place_drawer(self._ctrl_drawer, left)
 
     def _build_input_row(self) -> QHBoxLayout:
-        row = QHBoxLayout(); row.setSpacing(5)
+        row = QHBoxLayout(); row.setSpacing(6)
+        prompt_lbl = QLabel("›_")
+        prompt_lbl.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+        prompt_lbl.setStyleSheet("color: #ffb347; background: transparent;")
+        row.addWidget(prompt_lbl)
+
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
-        self._input.setFont(QFont("Courier New", 9))
-        self._input.setFixedHeight(30)
+        self._input.setPlaceholderText("ISSUING DIRECTIVE  //  TYPE COMMAND OR QUESTION")
+        self._input.setFont(QFont("Bahnschrift", 9))
+        self._input.setFixedHeight(28)
         self._input.setStyleSheet(f"""
             QLineEdit {{
-                background: rgba(0, 13, 20, 72); color: {C.WHITE};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 3px 7px;
+                background: transparent; color: {C.WHITE};
+                border: none; padding: 2px 4px;
             }}
-            QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
         self._input.returnPressed.connect(self._send)
-        row.addWidget(self._input)
+        row.addWidget(self._input, 1)
 
         send = QPushButton("▸")
-        send.setFixedSize(30, 30)
-        send.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
+        send.setFixedSize(30, 28)
+        send.setFont(QFont("Bahnschrift", 11, QFont.Weight.Bold))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setStyleSheet(f"""
             QPushButton {{
-                background: {_glass_rgba(C.PANEL, 64)}; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px;
+                background: {_glass_rgba(C.PRI, 38)}; color: {C.PRI};
+                border: 1px solid {_glass_rgba(C.PRI, 180)}; border-radius: 2px;
             }}
-            QPushButton:hover {{ background: {_glass_rgba(C.PRI_GHO, 150)}; border: 1px solid {C.PRI}; }}
+            QPushButton:hover {{ background: {_glass_rgba(C.PRI, 90)}; border-color: #ffb347; color: #ffb347; }}
         """)
         send.clicked.connect(self._send)
         row.addWidget(send)
@@ -5948,40 +6378,36 @@ class MainWindow(QMainWindow):
 
 
     def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
-        face = get_hud_style() == "face"
-        # Neither state is "off", so both read as active — this is a choice
-        # between two things, not a switch with a disabled side.
-        style = f"""
-            QPushButton {{ background: {C.PANEL2}; color: {C.PRI};
-                border: 1px solid {C.BORDER_A}; border-radius: 3px;
-                text-align: left; padding: 0 8px; }}
-            QPushButton:hover {{ color: {C.WHITE}; border: 1px solid {C.BORDER_B}; }}"""
-        self._hud_btn.setText("🧑  HUD: ANIMATED FACE" if face
-                              else "◉  HUD: REACTOR CORE")
-        self._hud_btn.setStyleSheet(style)
-        self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what PAI is "
-            "doing. Tap to switch to the reactor core."
-            if face else
-            "A reactor core that turns with the state and moves with your voice. "
-            "Tap to switch to the animated head.")
+        self._sync_hud_radial_meta()
 
-    def _toggle_hud_style(self):
-        """Swap the centrepiece. Both objects stay in memory, so the change is
-        instant and switching back costs nothing."""
-        from memory.config_manager import get_hud_style, save_hud_style
-        want = "core" if get_hud_style() == "face" else "face"
-        save_hud_style(want)
+    def _sync_hud_radial_meta(self):
+        hr = getattr(self, "_hud_radial", None)
+        if hr is None:
+            return
+        from memory.config_manager import get_hud_style
+        style = get_hud_style()
+        hr.set_sat_meta(0, accent=C.GREEN if style == "face" else None)
+        hr.set_sat_meta(1, accent=C.GREEN if style == "core" else None)
+
+    def _set_hud_style(self, want: str):
+        """Swap the centrepiece directly (used by the holographic radial button)."""
+        from memory.config_manager import save_hud_style
+        w = "core" if want == "core" else "face"
+        save_hud_style(w)
         try:
-            self.hud.hud_style = want
+            self.hud.hud_style = w
             self.hud.update()
         except Exception:
             pass
-        self._refresh_hud_btn()
+        self._sync_hud_radial_meta()
         self._log.append_log(
-            "SYS: HUD switched to the animated face." if want == "face"
-            else "SYS: HUD switched to the reactor core.")
+            "SYS: HUD switched to the animated face." if w == "face"
+            else "SYS: HUD switched to the reactor core."
+        )
+
+    def _toggle_hud_style(self):
+        from memory.config_manager import get_hud_style
+        self._set_hud_style("core" if get_hud_style() == "face" else "face")
 
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,
@@ -6278,13 +6704,8 @@ class MainWindow(QMainWindow):
         self._plugin_settings_overlay = ov   # keep a reference so it isn't GC'd
 
     def _apply_security_badge(self, text: str, color_key: str, tooltip: str):
-        col = getattr(C, color_key, C.PRI)
-        self._sec_badge.setText(text)
-        self._sec_badge.setToolTip(tooltip)
-        self._sec_badge.setStyleSheet(
-            f"color: {col}; background: {_glass_rgba(C.PANEL2, 62)};"
-            f"border: 1px solid {col}; border-radius: 3px; padding: 4px;"
-        )
+        # Bottom-left status badges removed by design; security state is tracked in Settings → Security.
+        return
 
     def _apply_scan_mode(self, active: bool, label: str):
         if active:
@@ -6297,13 +6718,13 @@ class MainWindow(QMainWindow):
             self._hud_cam_stack.setCurrentIndex(0)
             self._cam_live_lbl.clear()
 
-    def _apply_security_lock_banner(self, locked: bool, detail: str):
+    def _apply_security_lock_banner(self, locked: bool, detail: str, first_time: bool = False):
         if self._sec_lock_banner is not None:
             self._sec_lock_banner.hide()
             self._sec_lock_banner.deleteLater()
             self._sec_lock_banner = None
         if locked:
-            ov = SecurityLockBanner(detail, parent=self.centralWidget())
+            ov = SecurityLockBanner(detail, first_time=bool(first_time), parent=self.centralWidget())
             ov.retry_clicked.connect(self._on_retry_security_scan)
             ov.setup_clicked.connect(self._open_security_panel)
             self._centre_overlay(ov)
@@ -6326,6 +6747,7 @@ class MainWindow(QMainWindow):
             options_cb=self.on_security_options_changed,
             delete_user_cb=self.on_security_delete_user,
             clear_creator_cb=self.on_security_clear_creator,
+            save_profile_cb=self.on_security_save_profile,
             parent=cw,
         )
         ow = SecurityOverlay._OW
@@ -6396,23 +6818,12 @@ class MainWindow(QMainWindow):
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
 
     def _style_mute_btn(self):
-        if self._muted:
-            self._mute_btn.setText("🔇  MICROPHONE MUTED")
-            self._mute_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: rgba(20, 0, 6, 86); color: {C.MUTED_C};
-                    border: 1px solid {C.MUTED_C}; border-radius: 3px;
-                }}
-            """)
-        else:
-            self._mute_btn.setText("🎙  MICROPHONE ACTIVE")
-            self._mute_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: rgba(0, 20, 10, 86); color: {C.GREEN};
-                    border: 1px solid {C.GREEN}; border-radius: 3px;
-                }}
-                QPushButton:hover {{ background: rgba(0, 31, 16, 128); }}
-            """)
+        ar = getattr(self, "_audio_radial", None)
+        if ar is not None:
+            if self._muted:
+                ar.set_sat_meta(0, icon="mute", label="Unmute", accent=C.RED)
+            else:
+                ar.set_sat_meta(0, icon="mic", label="Mute", accent=C.GREEN)
 
     def _send(self):
         txt = self._input.text().strip()
@@ -6439,11 +6850,6 @@ class MainWindow(QMainWindow):
             ws_tag = f"  ·  {Path(workspace).name}" if workspace else ""
             self._dev_beacon.setText(f"[ Dev mode activated ]{ws_tag}")
             self._dev_beacon.show()
-            self._knot_lbl.setText("SYS KNOT\n∇")
-            self._knot_lbl.setStyleSheet(
-                "color: #ff2a44; background: rgba(54, 6, 14, 110);"
-                "border: 1px solid #ff1e3a; border-radius: 3px; padding: 4px;"
-            )
         else:
             restore = self._pre_dev_accent or DEFAULT_UI_COLOR
             self._pre_dev_accent = None
@@ -6455,11 +6861,15 @@ class MainWindow(QMainWindow):
                 self._orb_widget.dev_mode = False
                 self._orb_widget.update()
             self._dev_beacon.hide()
-            self._knot_lbl.setText("SYS KNOT\n4.0.3-V")
-            self._knot_lbl.setStyleSheet(
-                f"color: {C.TEXT_DIM}; background: {_glass_rgba(C.PANEL2, 62)};"
-                f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
-            )
+        for hw in getattr(self, "_holo_widgets", ()):
+            try:
+                hw.refresh_theme()
+            except Exception:
+                pass
+        for rb in (getattr(self, "_audio_radial", None), getattr(self, "_hud_radial", None)):
+            if rb is not None:
+                rb.update()
+        self._sync_hud_radial_meta()
         self.hud.update()
 
     def _apply_state(self, state: str):
@@ -6525,6 +6935,17 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event):
+        if getattr(self, "_holo_studio", None) is not None:
+            try:
+                self._holo_studio.set_gestures(False)
+            except Exception:
+                pass
+        for hw in getattr(self, "_holo_widgets", ()):
+            try:
+                if hw._popped_out:
+                    hw.close()
+            except Exception:
+                pass
         ow = getattr(self, "_orb_widget", None)
         if ow is not None:
             try:
@@ -6744,6 +7165,14 @@ class PaiUI:
     def on_security_clear_creator(self, cb):
         self._win.on_security_clear_creator = cb
 
+    @property
+    def on_security_save_profile(self):
+        return self._win.on_security_save_profile
+
+    @on_security_save_profile.setter
+    def on_security_save_profile(self, cb):
+        self._win.on_security_save_profile = cb
+
     def set_security_badge(self, text: str, color_key: str, tooltip: str) -> None:
         self._win._sec_sig.emit(str(text), str(color_key), str(tooltip))
 
@@ -6753,8 +7182,24 @@ class PaiUI:
     def push_scan_frame(self, img_bytes: bytes) -> None:
         self._win._cam_frame_sig.emit(img_bytes)
 
-    def set_security_locked_banner(self, locked: bool, detail: str = "") -> None:
-        self._win._sec_lock_sig.emit(bool(locked), str(detail))
+    def set_security_locked_banner(self, locked: bool, detail: str = "", first_time: bool = False) -> None:
+        self._win._sec_lock_sig.emit(bool(locked), str(detail), bool(first_time))
+
+    def show_identity_card(self, card: dict) -> None:
+        """Thread-safe: display the animated holographic user profile card after verification."""
+        self._win._id_card_sig.emit(dict(card or {}))
+
+    def open_holo_studio(self, image_path: str = "", generate_prompt: str = "") -> None:
+        self._win._holo_open_sig.emit(str(image_path or ""), str(generate_prompt or ""))
+
+    def close_holo_studio(self) -> None:
+        self._win._holo_close_sig.emit()
+
+    def set_holo_gestures(self, enabled: bool) -> None:
+        self._win._holo_gest_sig.emit(bool(enabled))
+
+    def transform_holo_studio(self, zoom=None, explode=None, yaw=None, pitch=None) -> None:
+        self._win._holo_tf_sig.emit({"zoom": zoom, "explode": explode, "yaw": yaw, "pitch": pitch})
 
     def set_audio_level(self, level: float) -> None:
         """Thread-safe: feed a 0.0–1.0 live audio level to the HUD waveform.

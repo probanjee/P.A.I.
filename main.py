@@ -692,7 +692,7 @@ class PaiLive:
         # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
-        self._wake_enabled     = get_wake_word_enabled()
+        self._wake_enabled     = True
         self._awake            = not self._wake_enabled
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
@@ -732,6 +732,7 @@ class PaiLive:
         self.ui.on_security_options_changed = self._security_options_changed
         self.ui.on_security_delete_user     = self._security_delete_user
         self.ui.on_security_clear_creator   = self._security_clear_creator
+        self.ui.on_security_save_profile    = self._security_save_profile
         threading.Thread(
             target=self._voice_bio_worker, daemon=True, name="VoiceBioWorker"
         ).start()
@@ -1003,9 +1004,39 @@ class PaiLive:
         try:
             txt, col_key, tip = self._security.badge_info()
             self.ui.set_security_badge(txt, col_key, tip)
-            self.ui.set_security_locked_banner(self._security.is_locked(), tip)
+            first_time = biometrics.is_first_time_setup()
+            show_banner = self._security.is_locked() or first_time
+            detail = (
+                "First-time installation detected. Complete Security Setup (Name, Sex, "
+                "Weight, Height, Photo & 3D Face) to protect P.A.I."
+                if first_time else tip
+            )
+            self.ui.set_security_locked_banner(show_banner, detail, first_time=first_time)
         except Exception:
             pass
+
+    def _security_save_profile(
+        self, role: str, name: str, sex: str, weight: str, height: str,
+        photo_bytes: bytes | None = None,
+    ) -> tuple[bool, str]:
+        try:
+            biometrics.save_user_profile_meta(
+                role=role, name=name, sex=sex, weight=weight, height=height,
+                photo_bytes=photo_bytes,
+            )
+            self.ui.write_log(f"SYS: Encrypted identity profile saved for {name} ({role}).")
+            return True, f"Profile saved (encrypted vault) for {name}."
+        except Exception as e:
+            return False, f"Could not save profile: {e}"
+
+    def _show_verified_card(self, role: str, name: str, face_score: float, voice_score: float = 0.0) -> None:
+        try:
+            card = biometrics.get_profile_card(
+                role=role, name=name, face_score=face_score, voice_score=voice_score,
+            )
+            self.ui.show_identity_card(card)
+        except Exception as e:
+            print(f"[Security] Identity card error: {e}")
 
     def _security_get_state(self) -> dict:
         return {
@@ -1192,6 +1223,10 @@ class PaiLive:
             self._sync_security_ui()
 
             if mode == "creator_pending_voice":
+                self._show_verified_card(
+                    "creator", str(matched_info.get("name", "Creator")),
+                    float(matched_info.get("score", 0.0)), 0.0,
+                )
                 if biometrics.has_creator_voice():
                     self.ui.write_log(
                         f"SYS: 3D Face verified Creator ({matched_info['score']:.0%}) — "
@@ -1203,13 +1238,17 @@ class PaiLive:
                         "enroll Creator Voice in 🛡 SECURITY to unlock Creator tools."
                     )
             elif mode == "normal":
+                self._show_verified_card(
+                    "normal", self._security.user_label,
+                    float(matched_info.get("score", 0.0)), 0.0,
+                )
                 self.ui.write_log(
                     f"SYS: Normal User verified via 3D Face ({self._security.user_label}, "
                     f"{matched_info['score']:.0%}) — lower-priority tasks enabled."
                 )
             elif mode == "locked":
                 self.ui.write_log(
-                    "SYS: Access locked — unrecognized or missing 3D face. Click RETRY SCAN or open 🛡 SECURITY."
+                    "SYS: Access locked — unrecognized or missing 3D face. Click RETRY 3D FACE SCAN."
                 )
             return mode
 
@@ -1431,6 +1470,10 @@ class PaiLive:
                     if new_mode == "creator":
                         self.ui.write_log(
                             f"SYS: Creator passive voice verified ({res['score']:.0%}) — full privileges granted."
+                        )
+                        self._show_verified_card(
+                            "creator", self._security.user_label,
+                            float(self._security.face_score), float(res["score"]),
                         )
                         if self.session:
                             self.request_reconnect(keep_context=True, reason="creator voice verification")
@@ -1752,6 +1795,8 @@ class PaiLive:
             f"{_addr}\n\n"
         )
         security_ctx = self._security.prompt_context()
+        from core import artifact_registry
+        artifact_ctx = artifact_registry.prompt_context()
 
         # Everything the model is told about *itself* is derived here, not
         # written into prompt.txt: the name comes from config, the platform from
@@ -1773,7 +1818,7 @@ class PaiLive:
             ),
         })
 
-        parts = [time_ctx, identity_ctx, security_ctx]
+        parts = [time_ctx, identity_ctx, security_ctx, artifact_ctx]
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -2935,6 +2980,18 @@ class PaiLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
+        # ── Runtime Integrity Check (anti-tamper guard) ──────────────────────
+        try:
+            from core import security_vault
+            _ok_int, _rep_int = security_vault.verify_integrity_manifest()
+            if not _ok_int:
+                self.ui.write_log(
+                    f"SYS: ⚠ Integrity check reported {_rep_int.get('status')}: "
+                    f"modified={_rep_int.get('modified')}, missing={_rep_int.get('missing')}"
+                )
+        except Exception as _ie:
+            print(f"[Integrity] Check error: {_ie}")
+
         # ── Startup Biometric Camera Check ───────────────────────────────────
         # Always open the camera FIRST on launch when profiles are enrolled so
         # PAI verifies Creator vs Normal User before starting the live session.
@@ -2943,8 +3000,9 @@ class PaiLive:
             self.ui.write_log("SYS: Startup security — opening camera for 3D face scan...")
             await asyncio.to_thread(self._scan_face_blocking, 12.0)
         elif self._security.mode == "unconfigured":
+            self._sync_security_ui()
             self.ui.write_log(
-                "SYS: Security setup — open ◈ SETUP → 🛡 SECURITY to enroll Creator 3D Face + Voice."
+                "SYS: First-time security setup — complete the SECURITY SETUP form (Name, Sex, Weight, Height, Photo & 3D Face)."
             )
 
         while True:

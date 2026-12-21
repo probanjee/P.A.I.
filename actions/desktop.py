@@ -459,6 +459,12 @@ def desktop_control(
         elif action == "stats":
             return get_desktop_stats()
 
+        elif action in ("open_explorer", "reveal", "open_folder"):
+            from core import artifact_registry
+            target = params.get("path") or params.get("name") or task or "projects"
+            _ok, msg = artifact_registry.open_in_explorer(target)
+            return msg
+
         elif action == "task" or task:
             actual_task = task or params.get("description", "")
             if not actual_task:
@@ -487,17 +493,17 @@ TOOL = {
     "name": "desktop_control",
     "version": "1.0.0",
     "security_tier": "creator",
-    "description": "Controls the desktop: wallpaper, organize, clean, list, stats.",
+    "description": "Controls the desktop: open_explorer/reveal real folders or files in File Explorer, wallpaper, organize, clean, list, stats.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "wallpaper | wallpaper_url | organize | clean | list | stats | task"
+                "description": "open_explorer | reveal | wallpaper | wallpaper_url | organize | clean | list | stats | task"
             },
             "path": {
                 "type": "STRING",
-                "description": "Image path for wallpaper"
+                "description": "Path/name to open in File Explorer (use 'projects' or 'last'), or image path for wallpaper"
             },
             "url": {
                 "type": "STRING",

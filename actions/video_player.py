@@ -56,14 +56,21 @@ def _is_url(text: str) -> bool:
 
 
 def _local_path(text: str) -> str:
-    """The text as an existing file on disk, or ''."""
+    """The text as an existing file on disk (checking PaiProjects registry too), or ''."""
     raw = (text or "").strip().strip('"').strip("'")
     if not raw:
         return ""
     try:
         p = Path(raw).expanduser()
         if p.exists() and p.is_file():
-            return str(p)
+            return str(p.resolve())
+    except Exception:
+        pass
+    try:
+        from core import artifact_registry
+        found = artifact_registry.find_artifact(raw)
+        if found is not None and found.is_file():
+            return str(found)
     except Exception:
         pass
     return ""
@@ -202,7 +209,7 @@ def video_player(parameters: dict = None, response=None, player=None,
     local = _local_path(source)
     if local:
         player.show_video(local, Path(local).name, muted=True)
-        return f"Playing {Path(local).name} on the display, muted."
+        return f"Playing {Path(local).name} in the floating holographic video widget, muted. Exact path: {local}"
 
     # A direct media URL can go straight to the player; a YouTube page cannot.
     if _is_url(source) and not _YT.search(source):
@@ -279,8 +286,8 @@ TOOL = {
     "description": (
         "If user wants to open a video on YouTube, he will tell you that specifically"
         "If user wants to play a video, then he wants to call this feature"
-        "Plays a VIDEO on the assistant's own display, where the avatar "
-        "normally is — and stops it, mutes it or unmutes it. Use whenever the "
+        "Plays a VIDEO in PAI's floating draggable holographic video widget (without hiding the face/orb) "
+        "— and stops it, mutes it or unmutes it. Use whenever the "
         "user wants to WATCH something on screen: 'play the new Dune trailer', "
         "'şu videoyu oynat', 'play C:/clips/holiday.mp4', 'put that YouTube "
         "video on the screen', 'stop the video', 'videoyu kapat', 'turn the "

@@ -105,8 +105,8 @@ def save_voice(voice_name: str) -> None:
 
 
 def get_wake_word_enabled() -> bool:
-    """Whether local wake-word gating is on (assistant sleeps until 'Hey PAI')."""
-    return load_api_keys().get("wake_word_enabled", False)
+    """Whether local wake-word gating is on (always ON by default)."""
+    return bool(load_api_keys().get("wake_word_enabled", True))
 
 
 def save_wake_word_enabled(enabled: bool) -> None:
@@ -266,7 +266,8 @@ def _save_flag(key: str, value) -> None:
 
 
 def get_brief_enabled() -> bool:
-    return load_api_keys().get("morning_brief_enabled", True)
+    """Morning Brief is always ON by default (Controls drawer removed)."""
+    return True
 
 
 def save_brief_enabled(enabled: bool) -> None:

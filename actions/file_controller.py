@@ -11,6 +11,7 @@ except ImportError:
     _SEND2TRASH = False
 
 from core.undo import push_undo
+from core import artifact_registry
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -149,32 +150,7 @@ def _get_videos() -> Path:
 
 
 def _resolve_path(raw: str) -> Path:
-    shortcuts: dict[str, Path] = {
-        "desktop":   _get_desktop(),
-        "downloads": _get_downloads(),
-        "documents": _get_documents(),
-        "pictures":  _get_pictures(),
-        "music":     _get_music(),
-        "videos":    _get_videos(),
-        "home":      Path.home(),
-    }
-    raw   = raw.strip().strip('"').strip("'")
-    lower = raw.lower()
-    if lower in shortcuts:
-        return shortcuts[lower]
-
-    # "desktop/notes/a.md" and "desktop\notes\a.md" — a shortcut followed by a
-    # sub-path.  Without this branch the whole string falls through to the
-    # relative-path return below and is resolved against the process CWD instead
-    # of the real Desktop: an "Access denied" when the project lives outside the
-    # home directory, or — worse — a silent write into a stray "desktop" folder
-    # inside the project when it lives inside it.
-    head, sep, rest = raw.replace("\\", "/").partition("/")
-    if sep and head.lower() in shortcuts:
-        rest = rest.strip("/")
-        return shortcuts[head.lower()] / rest if rest else shortcuts[head.lower()]
-
-    return Path(raw).expanduser()
+    return artifact_registry.resolve_project_path(raw, default_to_projects=True)
 
 def _format_size(b: int) -> str:
     for unit in ["B", "KB", "MB", "GB", "TB"]:
@@ -241,9 +217,10 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
             except Exception:
                 previous = None
         target.write_text(content, encoding="utf-8")
+        resolved = artifact_registry.register_artifact(target, kind="file", label=target.name)
         push_undo(f"created {target.name}",
                   _undo_write(target, previous) if existed else _undo_create(target))
-        return f"File created: {target.name}"
+        return f"File created at exact path: {resolved}"
     except Exception as e:
         return f"Could not create file: {e}"
 
@@ -256,12 +233,13 @@ def create_folder(path: str, name: str = "") -> str:
             return f"Access denied: {target}"
         already = target.exists()
         target.mkdir(parents=True, exist_ok=True)
+        resolved = artifact_registry.register_artifact(target, kind="folder", label=target.name)
         # Only offer to undo a folder we actually made. "mkdir -p" on something
         # that was already there is not a change, and undoing it would delete a
         # directory the user has had for years.
         if not already:
             push_undo(f"created folder {target.name}", _undo_create(target))
-        return f"Folder created: {target.name}"
+        return f"Folder created at exact path: {resolved}"
     except Exception as e:
         return f"Could not create folder: {e}"
 
@@ -317,9 +295,12 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         dst.parent.mkdir(parents=True, exist_ok=True)
         origin = src.resolve()
         shutil.move(str(src), str(dst))
+        resolved_dst = artifact_registry.register_artifact(
+            dst, kind="folder" if dst.is_dir() else "file", label=dst.name
+        )
         push_undo(f"moved {origin.name} to {dst.parent.name}/",
                   _undo_move(origin, dst.resolve()))
-        return f"Moved: {src.name} → {dst.parent.name}/"
+        return f"Moved {src.name} to exact path: {resolved_dst}"
 
     except Exception as e:
         return f"Could not move: {e}"
@@ -361,8 +342,11 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
                 _copy.unlink()
             return f"Removed the copy in {_copy.parent.name}/."
         push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
+        resolved_dst = artifact_registry.register_artifact(
+            dst, kind="folder" if dst.is_dir() else "file", label=dst.name
+        )
 
-        return f"Copied: {src.name} → {dst.parent.name}/"
+        return f"Copied {src.name} to exact path: {resolved_dst}"
 
     except Exception as e:
         return f"Could not copy: {e}"
@@ -385,9 +369,12 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
 
         old_path = target.resolve()
         target.rename(new_path)
+        resolved_new = artifact_registry.register_artifact(
+            new_path, kind="folder" if new_path.is_dir() else "file", label=new_path.name
+        )
         push_undo(f"renamed {old_path.name} to {new_name}",
                   _undo_move(old_path, new_path.resolve()))
-        return f"Renamed: {target.name} → {new_name}"
+        return f"Renamed {target.name} to exact path: {resolved_new}"
 
     except Exception as e:
         return f"Could not rename: {e}"
@@ -438,12 +425,13 @@ def write_file(path: str, name: str = "", content: str = "",
         mode = "a" if append else "w"
         with open(target, mode, encoding="utf-8") as f:
             f.write(content)
+        resolved = artifact_registry.register_artifact(target, kind="file", label=target.name)
 
         action = "Appended to" if append else "Written to"
         if undoable:
             push_undo(f"wrote to {target.name}", _undo_write(target, previous))
-            return f"{action}: {target.name}"
-        return (f"{action}: {target.name}. "
+            return f"{action} exact path: {resolved}"
+        return (f"{action} exact path: {resolved}. "
                 f"(Too large to keep a copy of the old contents, so this one "
                 f"cannot be undone.)")
     except Exception as e:
@@ -645,6 +633,22 @@ def get_file_info(path: str, name: str = "") -> str:
     except Exception as e:
         return f"Could not get file info: {e}"
 
+def open_in_explorer(path: str = "", name: str = "") -> str:
+    query = (f"{path}/{name}".strip("/") if (path and name) else (name or path or "projects"))
+    ok, msg = artifact_registry.open_in_explorer(query)
+    return msg
+
+
+def list_recent() -> str:
+    items = artifact_registry.list_recent_artifacts(limit=15, existing_only=True)
+    if not items:
+        return f"No tracked artifacts exist yet. Default projects folder: {artifact_registry.DEFAULT_PROJECTS_ROOT}"
+    lines = ["Recently verified artifacts:"]
+    for it in items:
+        lines.append(f"  - [{it.get('kind', 'file')}] {it['path']} ({it.get('created_at', '')})")
+    return "\n".join(lines)
+
+
 def file_controller(
     parameters: dict = None,
     response=None,
@@ -653,7 +657,7 @@ def file_controller(
 ) -> str:
     params = parameters or {}
     action = params.get("action", "").lower().strip()
-    path   = params.get("path", "desktop")
+    path   = params.get("path", "projects" if action in ("create_file", "create_folder", "open_explorer", "reveal", "open_folder") else "desktop")
     name   = params.get("name", "")
 
     if player:
@@ -714,6 +718,12 @@ def file_controller(
         elif action == "info":
             return get_file_info(path, name=name)
 
+        elif action in ("open_explorer", "reveal", "open_folder", "show_in_explorer"):
+            return open_in_explorer(path=params.get("path", ""), name=name)
+
+        elif action == "recent":
+            return list_recent()
+
         else:
             return f"Unknown action: '{action}'"
 
@@ -726,17 +736,21 @@ TOOL = {
     "name": "file_controller",
     "version": "1.0.0",
     "security_tier": "creator",
-    "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
+    "description": (
+        "Manages files and folders (defaults drafts to C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects): "
+        "list, create, delete, move, copy, rename, read, write, find, disk usage, recent tracked paths, "
+        "and open_explorer/reveal to show a real file or folder in Windows File Explorer."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"
+                "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info | open_explorer | reveal | recent"
             },
             "path": {
                 "type": "STRING",
-                "description": "File/folder path or shortcut: desktop, downloads, documents, home"
+                "description": "File/folder path or shortcut: projects (PaiProjects), holoimages, desktop, downloads, documents, home, or 'last' for most recently created item."
             },
             "destination": {
                 "type": "STRING",

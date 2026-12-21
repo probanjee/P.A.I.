@@ -45,8 +45,10 @@ def _base_dir() -> Path:
 
 BASE_DIR       = _base_dir()
 BIOMETRICS_DIR = BASE_DIR / "config" / "biometrics"
-PROFILES_PATH  = BIOMETRICS_DIR / "profiles.json"
-MODEL_PATH     = BIOMETRICS_DIR / "face_landmarker.task"
+PROFILES_PATH   = BIOMETRICS_DIR / "profiles.json"   # legacy plaintext (auto-migrated)
+VAULT_PATH      = BIOMETRICS_DIR / "profiles.vault"  # DPAPI + Fernet encrypted store
+PHOTOS_DIR      = BIOMETRICS_DIR / "photos"
+MODEL_PATH      = BIOMETRICS_DIR / "face_landmarker.task"
 _MODEL_URL     = (
     "https://storage.googleapis.com/mediapipe-models/"
     "face_landmarker/face_landmarker/float16/1/face_landmarker.task"
@@ -109,27 +111,134 @@ def _default_store() -> dict:
     }
 
 
+def _photo_vault_path(role: str, name: str = "creator") -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in (name or "user").strip().lower())
+    stem = "creator" if role == "creator" else f"normal_{safe or 'user'}"
+    return PHOTOS_DIR / f"{stem}.photo.vault"
+
+
 def load_profiles() -> dict:
+    """Load encrypted biometric store, transparently migrating legacy profiles.json."""
+    from core import security_vault
     with _STORE_LOCK:
-        if not PROFILES_PATH.exists():
-            return _default_store()
-        try:
-            data = json.loads(PROFILES_PATH.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return _default_store()
-            base = _default_store()
-            base.update(data)
-            if not isinstance(base.get("normal_users"), dict):
-                base["normal_users"] = {}
-            return base
-        except Exception:
-            return _default_store()
+        base = _default_store()
+        if VAULT_PATH.exists():
+            try:
+                data = security_vault.load_encrypted_json(VAULT_PATH, default=base)
+                if isinstance(data, dict):
+                    base.update(data)
+                    if not isinstance(base.get("normal_users"), dict):
+                        base["normal_users"] = {}
+                    return base
+            except Exception as e:
+                print(f"[Biometrics] Vault read error: {e}")
+                return base
+        if PROFILES_PATH.exists():
+            try:
+                data = json.loads(PROFILES_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    base.update(data)
+                    if not isinstance(base.get("normal_users"), dict):
+                        base["normal_users"] = {}
+                    save_profiles(base)
+                    try:
+                        PROFILES_PATH.unlink()
+                    except Exception:
+                        pass
+                    return base
+            except Exception:
+                return base
+        return base
 
 
 def save_profiles(data: dict) -> None:
+    from core import security_vault
     with _STORE_LOCK:
         BIOMETRICS_DIR.mkdir(parents=True, exist_ok=True)
-        PROFILES_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        security_vault.save_encrypted_json(VAULT_PATH, data)
+
+
+def is_first_time_setup() -> bool:
+    """True only when PAI has never had any user biometric profile enrolled."""
+    return not has_any_profile()
+
+
+def save_user_profile_meta(
+    role: str,
+    name: str,
+    sex: str = "",
+    weight: str = "",
+    height: str = "",
+    photo_bytes: Optional[bytes] = None,
+) -> dict:
+    """Save encrypted user identity metadata + optional photo for holographic card."""
+    from core import security_vault
+    clean_name = (name or ("Creator" if role == "creator" else "User")).strip()
+    meta = {
+        "name": clean_name,
+        "sex": (sex or "").strip(),
+        "weight": (weight or "").strip(),
+        "height": (height or "").strip(),
+    }
+    with _STORE_LOCK:
+        p = load_profiles()
+        if role == "creator":
+            c = p.get("creator") if isinstance(p.get("creator"), dict) else {}
+            c.update(meta)
+            if photo_bytes:
+                pp = _photo_vault_path("creator", "creator")
+                security_vault.save_encrypted_bytes(pp, photo_bytes)
+                c["photo_vault"] = pp.name
+            c["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            p["creator"] = c
+        else:
+            nu = p.get("normal_users") if isinstance(p.get("normal_users"), dict) else {}
+            u = nu.get(clean_name) if isinstance(nu.get(clean_name), dict) else {}
+            u.update(meta)
+            if photo_bytes:
+                pp = _photo_vault_path("normal", clean_name)
+                security_vault.save_encrypted_bytes(pp, photo_bytes)
+                u["photo_vault"] = pp.name
+            u["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            nu[clean_name] = u
+            p["normal_users"] = nu
+        save_profiles(p)
+    return list_profiles()
+
+
+def get_profile_card(
+    role: str,
+    name: str = "",
+    face_score: float = 0.0,
+    voice_score: float = 0.0,
+) -> dict:
+    """Return profile details + decrypted photo bytes for the holographic ID card."""
+    from core import security_vault
+    p = load_profiles()
+    entry: dict = {}
+    if role == "creator" and isinstance(p.get("creator"), dict):
+        entry = p["creator"]
+    elif role == "normal":
+        nu = p.get("normal_users") or {}
+        if name in nu and isinstance(nu[name], dict):
+            entry = nu[name]
+    photo_bytes = None
+    pv_name = str(entry.get("photo_vault") or "").strip()
+    if pv_name:
+        try:
+            photo_bytes = security_vault.load_encrypted_bytes(PHOTOS_DIR / pv_name)
+        except Exception:
+            photo_bytes = None
+    return {
+        "role": role,
+        "name": entry.get("name") or name or ("Creator" if role == "creator" else "User"),
+        "sex": entry.get("sex", ""),
+        "weight": entry.get("weight", ""),
+        "height": entry.get("height", ""),
+        "face_score": float(face_score),
+        "voice_score": float(voice_score),
+        "photo_bytes": photo_bytes,
+    }
 
 
 def has_creator_face() -> bool:
@@ -180,6 +289,10 @@ def list_profiles() -> dict:
         if isinstance(u, dict):
             normals.append({
                 "name": u.get("name", name),
+                "sex": u.get("sex", ""),
+                "weight": u.get("weight", ""),
+                "height": u.get("height", ""),
+                "has_photo": bool(u.get("photo_vault")),
                 "face_samples": len(u.get("face_embeddings") or []),
                 "updated_at": u.get("updated_at", ""),
             })
@@ -187,6 +300,10 @@ def list_profiles() -> dict:
         "creator": {
             "enrolled": has_creator_face() or has_creator_voice(),
             "name": c.get("name", "Creator") if isinstance(c, dict) else "Creator",
+            "sex": c.get("sex", "") if isinstance(c, dict) else "",
+            "weight": c.get("weight", "") if isinstance(c, dict) else "",
+            "height": c.get("height", "") if isinstance(c, dict) else "",
+            "has_photo": bool(c.get("photo_vault")) if isinstance(c, dict) else False,
             "face_samples": len(c.get("face_embeddings") or []) if isinstance(c, dict) else 0,
             "voice_samples": len(c.get("voice_embeddings") or []) if isinstance(c, dict) else 0,
             "updated_at": c.get("updated_at", "") if isinstance(c, dict) else "",
