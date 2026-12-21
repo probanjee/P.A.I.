@@ -362,6 +362,8 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "flight_finder",
+    "version": "1.0.0",
+    "security_tier": "normal",
     "description": "Searches Google Flights and speaks the best options.",
     "parameters": {
         "type": "OBJECT",

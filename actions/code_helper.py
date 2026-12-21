@@ -588,6 +588,8 @@ def code_helper(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "code_helper",
+    "version": "1.0.0",
+    "security_tier": "creator",
     "description": "Writes, edits, explains, runs, or builds code files.",
     "parameters": {
         "type": "OBJECT",

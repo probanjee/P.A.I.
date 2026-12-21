@@ -485,6 +485,8 @@ def desktop_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "desktop_control",
+    "version": "1.0.0",
+    "security_tier": "creator",
     "description": "Controls the desktop: wallpaper, organize, clean, list, stats.",
     "parameters": {
         "type": "OBJECT",

@@ -25,6 +25,8 @@ of discover_actions() and never abort the scan of the remaining files.
 """
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib.util
 import inspect
 import re
@@ -35,6 +37,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 _NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+_VERSION_RE = re.compile(r"^(1|2)\.\d+(?:\.\d+)?$")
+_ALLOWED_SECURITY_TIERS = ("normal", "creator")
 _DEFAULT_PARAMS = {"type": "OBJECT", "properties": {}}
 _CTX_KEYS = ("player", "speak", "response", "session_memory")
 
@@ -65,6 +69,9 @@ class ActionRecord:
     error: str = ""
     behavior: Optional[str] = None     # None = the API's default (blocking)
     scheduling: Optional[str] = None   # None = the API's default (WHEN_IDLE)
+    version: str = ""
+    security_tier: str = ""
+    sha256: str = ""
 
 
 class ActionRegistry:
@@ -121,7 +128,99 @@ def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:
     return fn(parameters=parameters, **kwargs)
 
 
-def _validate(module, filename: str) -> ActionRecord:
+def _verify_action_file(path: Path) -> tuple[bool, str, dict | None]:
+    """Static pre-import integrity check using ``ast.parse`` (zero code executed).
+
+    Returns ``(is_action, error_msg, meta)``:
+      * ``(False, "", None)``   — helper module with no module-level ``TOOL``; skip silently.
+      * ``(False, msg, None)``  — file declares ``TOOL`` (or fails parsing) but failed
+                                  integrity checks; reject BEFORE importing.
+      * ``(True,  "",  meta)``  — verified ``TOOL`` metadata + file SHA-256 digest.
+    """
+    try:
+        raw_bytes = path.read_bytes()
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        src = raw_bytes.decode("utf-8", errors="strict")
+    except Exception as e:
+        return False, f"Pre-import integrity check failed (unreadable UTF-8): {e}", None
+
+    try:
+        tree = ast.parse(src, filename=path.name)
+    except SyntaxError as e:
+        return False, f"Pre-import integrity check failed (syntax error line {e.lineno}): {e.msg}", None
+
+    tool_node: ast.AST | None = None
+    defined_names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined_names.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                defined_names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                defined_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    defined_names.add(tgt.id)
+                    if tgt.id == "TOOL":
+                        tool_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined_names.add(node.target.id)
+            if node.target.id == "TOOL" and node.value is not None:
+                tool_node = node.value
+
+    if tool_node is None:
+        return False, "", None   # helper/capture-only module — do not import
+
+    if not isinstance(tool_node, ast.Dict):
+        return False, "Pre-import check failed: TOOL must be a literal dict.", None
+
+    entries: dict[str, ast.AST] = {}
+    for k_node, v_node in zip(tool_node.keys, tool_node.values):
+        if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
+            entries[k_node.value] = v_node
+
+    def _const_str(key: str) -> str | None:
+        node = entries.get(key)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value.strip()
+        return None
+
+    name = _const_str("name")
+    if not name or not _NAME_RE.match(name):
+        return False, "Pre-import check failed: TOOL['name'] missing or invalid.", None
+
+    version = _const_str("version")
+    if not version or not _VERSION_RE.match(version):
+        return False, (
+            f"Pre-import check failed: TOOL['version'] missing or unsupported "
+            f"(expected semver 1.x or 2.x, got {version!r})."
+        ), None
+
+    tier = (_const_str("security_tier") or "").lower()
+    if tier not in _ALLOWED_SECURITY_TIERS:
+        return False, (
+            f"Pre-import check failed: TOOL['security_tier'] must be one of "
+            f"{_ALLOWED_SECURITY_TIERS} (got {tier!r})."
+        ), None
+
+    if "handler" not in entries:
+        return False, "Pre-import check failed: TOOL['handler'] missing.", None
+    h_node = entries["handler"]
+    if isinstance(h_node, ast.Name) and h_node.id not in defined_names:
+        return False, f"Pre-import check failed: handler '{h_node.id}' not defined in module.", None
+
+    return True, "", {
+        "name": name,
+        "version": version,
+        "security_tier": tier,
+        "sha256": sha256,
+    }
+
+
+def _validate(module, filename: str, sha256: str = "") -> ActionRecord:
     """Returns an ActionRecord; .valid=False + .error set on any problem. Never raises."""
     tool = getattr(module, "TOOL", None)
     if not isinstance(tool, dict):
@@ -132,6 +231,16 @@ def _validate(module, filename: str) -> ActionRecord:
     if not isinstance(name, str) or not _NAME_RE.match(name):
         return ActionRecord(name=str(name or Path(filename).stem), file=filename,
                             error="TOOL['name'] missing or not a valid identifier.")
+
+    version = str(tool.get("version") or "").strip()
+    if not _VERSION_RE.match(version):
+        return ActionRecord(name=name, file=filename,
+                            error=f"TOOL['version'] missing or unsupported ({version!r}).")
+
+    security_tier = str(tool.get("security_tier") or "").strip().lower()
+    if security_tier not in _ALLOWED_SECURITY_TIERS:
+        return ActionRecord(name=name, file=filename,
+                            error=f"TOOL['security_tier'] must be one of {_ALLOWED_SECURITY_TIERS}.")
 
     description = tool.get("description")
     if not isinstance(description, str) or not description.strip():
@@ -151,17 +260,19 @@ def _validate(module, filename: str) -> ActionRecord:
     return ActionRecord(name=name, description=description.strip(), parameters=parameters,
                         handler=handler, file=filename, valid=True, error="",
                         behavior=_opt_upper(tool.get("behavior"), _BEHAVIORS),
-                        scheduling=_opt_upper(tool.get("scheduling"), _SCHEDULING))
+                        scheduling=_opt_upper(tool.get("scheduling"), _SCHEDULING),
+                        version=version, security_tier=security_tier, sha256=sha256)
 
 
 def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                      logger: Callable[[str], None] = print) -> ActionRegistry:
     """
-    Scans actions_dir for *.py files (skips files starting with '_'). A file is
-    only treated as an action if it exposes a module-level TOOL dict; files
-    without one (shared helpers, capture-only modules) are silently ignored.
-    Import/validation errors and name collisions are logged and the file is
-    skipped — they NEVER raise out of this function.
+    Scans actions_dir for *.py files (skips files starting with '_'). Every
+    candidate is statically verified with ``ast.parse`` BEFORE import: helper
+    modules without ``TOOL`` are never imported, and actions missing mandatory
+    ``version`` or ``security_tier`` metadata are rejected before execution.
+    Import/validation errors and name collisions are logged and skipped — they
+    NEVER raise out of this function.
     """
     reserved = reserved_names or set()
     actions_dir.mkdir(parents=True, exist_ok=True)
@@ -172,6 +283,15 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
     for path in files:
         if path.name.startswith("_"):
             continue
+        ok_pre, pre_err, meta = _verify_action_file(path)
+        if not ok_pre:
+            if not pre_err:
+                continue   # helper/capture-only module — skip without importing
+            rec = ActionRecord(name=path.stem, file=path.name, error=pre_err)
+            all_records.append(rec)
+            logger(f"Action rejected: {path.name} — {rec.error}")
+            continue
+
         try:
             module_name = f"actions.{path.stem}"
             # Reuse the already-imported module when present so handlers are the
@@ -189,10 +309,7 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                     sys.modules.pop(module_name, None)
                     raise
 
-            if getattr(module, "TOOL", None) is None:
-                continue   # not an action file — a helper/capture-only module
-
-            rec = _validate(module, path.name)
+            rec = _validate(module, path.name, sha256=meta["sha256"] if meta else "")
 
             if rec.valid and rec.name in reserved:
                 rec = ActionRecord(name=rec.name, file=path.name,
@@ -210,9 +327,8 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
         all_records.append(rec)
         if rec.valid:
             valid[rec.name] = rec
-            logger(f"Action loaded: {rec.name} ({path.name})")
+            logger(f"Action loaded: {rec.name} v{rec.version} [{rec.security_tier}] ({path.name})")
         else:
-            # Only log a rejection if the file actually tried to be an action.
             logger(f"Action rejected: {path.name} — {rec.error}")
 
     registry = ActionRegistry(valid, logger)

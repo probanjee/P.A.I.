@@ -610,6 +610,8 @@ def dev_agent(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "dev_agent",
+    "version": "1.0.0",
+    "security_tier": "creator",
     "description": "Builds complete multi-file projects from scratch: plans, writes files, installs deps, opens VSCode, runs and fixes errors.",
     "parameters": {
         "type": "OBJECT",

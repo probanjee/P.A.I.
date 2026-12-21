@@ -4698,23 +4698,6 @@ class MainWindow(QMainWindow):
         self._ctrl_btn.clicked.connect(self._toggle_controls)
         lay.addSpacing(4)
         lay.addWidget(self._ctrl_btn)
-        self._dev_btn = QPushButton("DEV")
-        self._dev_btn.setFixedSize(36, 26)
-        self._dev_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        self._dev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._dev_btn.setCheckable(True)
-        self._dev_btn.setToolTip("Toggle PAI ∂ 2.0 Developer Mode (Creator only)")
-        self._dev_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent; color: {C.TEXT_DIM};
-                border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 2px;
-            }}
-            QPushButton:hover {{ color: #ff3b52; border-color: #ff1e3a; }}
-            QPushButton:checked {{ color: #ff1e3a; border-color: #ff1e3a; background: rgba(64, 6, 14, 130); }}
-        """)
-        self._dev_btn.clicked.connect(self._on_dev_btn_clicked)
-        lay.addSpacing(4)
-        lay.addWidget(self._dev_btn)
         lay.addStretch()
 
         mid = QVBoxLayout(); mid.setSpacing(1)
@@ -6439,21 +6422,6 @@ class MainWindow(QMainWindow):
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
-    def _on_dev_btn_clicked(self):
-        want = not self._dev_mode_active
-        # Route through command handler when wired so role-specific custody phrases apply.
-        if self.on_text_command:
-            if want:
-                badge = self._sec_badge.text().upper()
-                phrase = ("initialized dev mode code 10"
-                          if "CREATOR" in badge else "activate dev mode")
-            else:
-                phrase = "disable dev mode"
-            threading.Thread(target=self.on_text_command, args=(phrase,), daemon=True).start()
-            self._dev_btn.setChecked(self._dev_mode_active)
-        else:
-            self._apply_dev_mode(want, "")
-
     def _apply_dev_mode(self, enabled: bool, workspace: str = "") -> None:
         enabled = bool(enabled)
         if enabled == self._dev_mode_active:
@@ -6476,7 +6444,6 @@ class MainWindow(QMainWindow):
                 "color: #ff2a44; background: rgba(54, 6, 14, 110);"
                 "border: 1px solid #ff1e3a; border-radius: 3px; padding: 4px;"
             )
-            self._dev_btn.setChecked(True)
         else:
             restore = self._pre_dev_accent or DEFAULT_UI_COLOR
             self._pre_dev_accent = None
@@ -6493,7 +6460,6 @@ class MainWindow(QMainWindow):
                 f"color: {C.TEXT_DIM}; background: {_glass_rgba(C.PANEL2, 62)};"
                 f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
             )
-            self._dev_btn.setChecked(False)
         self.hud.update()
 
     def _apply_state(self, state: str):

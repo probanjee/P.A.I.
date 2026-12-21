@@ -355,6 +355,8 @@ def _log(message: str, player=None) -> None:
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "weather_report",
+    "version": "1.0.0",
+    "security_tier": "normal",
     "description": (
         "Fetches real-time weather conditions and forecast. If 'city' is omitted "
         "or refers to current location ('here', 'my location'), automatically uses "

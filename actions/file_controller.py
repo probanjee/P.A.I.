@@ -724,6 +724,8 @@ def file_controller(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "file_controller",
+    "version": "1.0.0",
+    "security_tier": "creator",
     "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
     "parameters": {
         "type": "OBJECT",

@@ -504,6 +504,8 @@ def _log(message: str, player=None) -> None:
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "get_location",
+    "version": "1.0.0",
+    "security_tier": "normal",
     "description": (
         "Gets the user's current real-time geographic location using device "
         "GPS / OS Location Services (with Wi-Fi and IP fallback) and returns "

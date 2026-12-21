@@ -114,6 +114,8 @@ def dev_mode(parameters: dict, player=None) -> str:
 
 TOOL = {
     "name": "dev_mode",
+    "version": "2.0.0",
+    "security_tier": "creator",
     "description": (
         "PAI ∂ 2.0 Developer Mode (Creator-only). Enable/disable Cybernetic Crimson Dev Mode HUD "
         "('[ Dev mode activated ]', Sys Knot ∇ project-root sandbox), AST-index a local codebase, "

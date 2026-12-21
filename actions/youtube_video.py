@@ -444,6 +444,8 @@ def youtube_video(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "youtube_video",
+    "version": "1.0.0",
+    "security_tier": "normal",
     "description": "Controls YouTube. Use for: playing videos, summarizing a video's content, getting video info, or showing trending videos.",
     "parameters": {
         "type": "OBJECT",

@@ -340,6 +340,8 @@ def reminder(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "reminder",
+    "version": "1.0.0",
+    "security_tier": "normal",
     "description": "Sets a timed reminder using Task Scheduler.",
     "parameters": {
         "type": "OBJECT",
