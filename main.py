@@ -117,6 +117,9 @@ from core.wake_word            import (
 )
 from core.security             import SecurityManager
 from core                      import biometrics
+from core                      import autonomous_mind
+from core.emotion              import EmotionEngine, infer_emotion_from_text
+from core.ollama_offline      import OllamaOfflineEngine
 from core                      import dev_mode as _dev_mode
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
@@ -656,6 +659,19 @@ class PaiLive:
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
+        self._emotion_engine   = EmotionEngine()
+        self._offline_mode     = False
+        self._offline_announced = False
+        self._offline_engine   = OllamaOfflineEngine(
+            ui=self.ui,
+            is_awake_fn=lambda: self._awake,
+            is_wake_enabled_fn=lambda: self._wake_enabled,
+            wake_feed_fn=lambda arr: self._wake_detector.feed(arr) if self._wake_detector else None,
+            system_prompt_fn=self._build_offline_system_prompt,
+            input_device_idx_fn=_get_input_device_index,
+            output_device_idx_fn=_get_output_device_index,
+            on_speech_activity_fn=lambda: setattr(self, "_last_user_speech", time.monotonic()),
+        )
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
 
@@ -851,6 +867,14 @@ class PaiLive:
         )
 
     def _dispatch_wake_greeting(self, prompt_text: str) -> None:
+        if self._offline_engine.active:
+            threading.Thread(
+                target=self._offline_engine.handle_user_text,
+                args=(prompt_text,),
+                daemon=True,
+                name="OfflineWakeGreet",
+            ).start()
+            return
         loop = getattr(self, "_loop", None)
         if not loop or not self.session or self.ui.muted:
             return
@@ -961,6 +985,14 @@ class PaiLive:
         exactly like a proactive check-in; Gemini phrases it naturally in the
         user's language. Silently a no-op when no session is connected.
         """
+        if self._offline_engine.active:
+            threading.Thread(
+                target=self._offline_engine.handle_user_text,
+                args=(prompt_text,),
+                daemon=True,
+                name="OfflineWakeGreet",
+            ).start()
+            return
         loop = getattr(self, "_loop", None)
         if not loop or not self.session:
             return
@@ -987,6 +1019,14 @@ class PaiLive:
         `keep_context=False` drops the resumption handle so the new session
         starts empty — only for changes the server cannot apply to a resumed
         session."""
+        if self._offline_engine.active:
+            threading.Thread(
+                target=self._offline_engine.handle_user_text,
+                args=(prompt_text,),
+                daemon=True,
+                name="OfflineWakeGreet",
+            ).start()
+            return
         loop = getattr(self, "_loop", None)
         ev   = self._reconnect_event
         self._reconnect_keep   = keep_context
@@ -1618,6 +1658,18 @@ class PaiLive:
         if self._maybe_handle_dev_mode_phrase(text):
             return
         if not self._loop or not self.session:
+            if self._offline_engine.active:
+                if self._wake_enabled and not self._awake:
+                    self.ui.write_log(
+                        "SYS: I'm asleep — say 'Hey PAI' (Creator) or 'Hey Prosenjit' (Normal)."
+                    )
+                    return
+                threading.Thread(
+                    target=self._offline_engine.handle_user_text,
+                    args=(text,),
+                    daemon=True,
+                    name="OfflineTextCmd",
+                ).start()
             return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
@@ -1703,6 +1755,8 @@ class PaiLive:
 
     def interrupt(self) -> None:
         """Stop PAI mid-speech: drain queued audio and open mic immediately."""
+        if self._offline_engine.active:
+            self._offline_engine.interrupt()
         self._interrupted = True
         q = self.audio_in_queue
         if q:
@@ -1723,7 +1777,25 @@ class PaiLive:
             self._turn_done_event.clear()
         self.ui.write_log("SYS: Interrupted — listening...")
 
+    def _build_offline_system_prompt(self) -> str:
+        from datetime import datetime
+        now = datetime.now().strftime("%A, %B %d, %Y — %I:%M %p")
+        name = getattr(self, "_asst_name", "PAI")
+        return (
+            f"You are {name}, an intelligent, emotionally expressive desktop AI assistant "
+            f"currently running in OFFLINE LOCAL MODE via Ollama because internet access is down.\n"
+            f"Current time: {now}\n"
+            f"{self._security.prompt_context()}"
+            f"{autonomous_mind.prompt_context()}"
+            "Keep replies natural, warm, concise (1-3 spoken sentences), and match the user's language."
+        )
+
     def speak(self, text: str):
+        if self._offline_engine.active:
+            threading.Thread(
+                target=self._offline_engine.speak_text, args=(text,), daemon=True
+            ).start()
+            return
         if not self._loop or not self.session:
             return
         asyncio.run_coroutine_threadsafe(
@@ -1792,6 +1864,7 @@ class PaiLive:
         security_ctx = self._security.prompt_context()
         from core import artifact_registry
         artifact_ctx = artifact_registry.prompt_context()
+        thought_ctx = autonomous_mind.prompt_context()
 
         # Everything the model is told about *itself* is derived here, not
         # written into prompt.txt: the name comes from config, the platform from
@@ -1814,6 +1887,8 @@ class PaiLive:
         })
 
         parts = [time_ctx, identity_ctx, security_ctx, artifact_ctx]
+        if thought_ctx:
+            parts.append(thought_ctx)
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -2373,20 +2448,13 @@ class PaiLive:
 
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_transcript(sc.output_transcription.text)
-                            # A turn that involves a tool call passes through
-                            # several turn_completes, and the API re-sends the
-                            # tail of the transcript across them. Comparing only
-                            # against the previous chunk missed that — once
-                            # out_buf had been flushed and emptied, the repeat
-                            # sailed straight back in, which logged the answer
-                            # twice AND made the avatar mouth it twice.
                             if txt and not _is_repeat_chunk(txt, out_buf):
                                 out_buf.append(txt)
-                                # Hand the words to the mouth as they arrive, so
-                                # the avatar can form the consonants the audio
-                                # alone cannot show. Pure string work — it adds
-                                # nothing measurable to the response path.
                                 self._visemes.feed_text(txt)
+                                emo, inten = infer_emotion_from_text(txt)
+                                if emo != "calm":
+                                    self._emotion_engine.set(emo, inten, reason="speech")
+                                    self.ui.set_emotion(emo, inten, "speech")
 
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
@@ -2861,6 +2929,38 @@ class PaiLive:
             except Exception as e:
                 print(f"[Proactive] ⚠️ {e}")
 
+    async def _run_autonomous_mind(self) -> None:
+        """Silently think independently in the background when awake & idle."""
+        while True:
+            await asyncio.sleep(210)   # reflect every ~3.5 min when idle
+            if not self.session or not self._awake or self._security.is_locked():
+                continue
+            if (time.monotonic() - self._last_user_speech) < 90.0:
+                continue
+            with self._speaking_lock:
+                speaking = self._is_speaking
+            if speaking:
+                continue
+            try:
+                memory = await asyncio.to_thread(load_memory)
+                monitors = await asyncio.to_thread(list_monitors)
+                recent = self._session_log[-8:] if self._session_log else []
+                spoken, emo = await asyncio.to_thread(
+                    autonomous_mind.autonomous_background_reflection,
+                    memory, recent or None, monitors or None,
+                )
+                self._emotion_engine.set(emo, 0.80, reason="autonomous_reflection")
+                self.ui.set_emotion(emo, 0.80, "autonomous_reflection")
+                if spoken and self.session and self._awake and not self.ui.muted:
+                    await self.session.send_client_content(
+                        turns={"role": "user", "parts": [{
+                            "text": f"[PROACTIVE_CHECK] Share this autonomous thought naturally in 1 sentence in the user's language: {spoken}"
+                        }]},
+                        turn_complete=True,
+                    )
+            except Exception as e:
+                print(f"[AutonomousMind] ⚠️ {e}")
+
     # ── Phone audio relay ────────────────────────────────────────────────────────
 
     async def _relay_phone_audio(self) -> None:
@@ -3045,6 +3145,11 @@ class PaiLive:
                     self._interrupted          = False
 
                     print("[PAI] Connected.")
+                    if self._offline_mode:
+                        self._offline_mode = False
+                        self._offline_announced = False
+                        self._offline_engine.stop()
+                        self.ui.write_log("NET: Internet restored — reconnected to Gemini Live.")
                     if _resumed_with:
                         # Say it plainly: the difference between "it reconnected"
                         # and "it reconnected and still knows what we were doing"
@@ -3094,6 +3199,7 @@ class PaiLive:
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_background_monitor())
                     tg.create_task(self._run_proactive_mode())
+                    tg.create_task(self._run_autonomous_mind())
                     tg.create_task(self._run_sleep_watch())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
@@ -3214,10 +3320,23 @@ class PaiLive:
                 if is_net_err:
                     _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
                     self._conn_backoff = _conn_backoff
-                    self.ui.write_log(
-                        f"NET: Connection failed — retrying in {_conn_backoff}s. "
-                        "(a VPN may be required)"
-                    )
+                    if not self._offline_mode:
+                        ok_ol, ol_model = await asyncio.to_thread(self._offline_engine.start)
+                        if ok_ol:
+                            self._offline_mode = True
+                            if not self._offline_announced:
+                                self._offline_announced = True
+                                self.ui.write_log(
+                                    f"NET: Offline — switched to local Ollama ({ol_model}). Retrying cloud in background."
+                                )
+                            self.ui.set_state(
+                                "SLEEPING" if (self._wake_enabled and not self._awake)
+                                else ("MUTED" if self.ui.muted else "LISTENING")
+                            )
+                        else:
+                            self.ui.write_log(
+                                f"NET: Connection failed — retrying in {_conn_backoff}s. (Ollama unavailable)"
+                            )
                 else:
                     self._conn_backoff = 3
             finally:

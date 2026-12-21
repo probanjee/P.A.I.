@@ -24,8 +24,8 @@ class ProactiveEngine:
 
     def __init__(
         self,
-        min_silence_secs: int = 900,
-        check_cooldown:   int = 1200,
+        min_silence_secs: int = 240,
+        check_cooldown:   int = 480,
     ):
         self.min_silence_secs = min_silence_secs
         self.check_cooldown   = check_cooldown
@@ -103,14 +103,22 @@ class ProactiveEngine:
             snippet = "\n".join(recent_turns[-6:])
             recent_ctx = f"\nRecent conversation:\n{snippet}"
 
+        thought_ctx = ""
+        try:
+            from core import autonomous_mind
+            thought_ctx = autonomous_mind.prompt_context()
+        except Exception:
+            pass
+
         return "\n".join([
-            "[PROACTIVE_CHECK] You are initiating a proactive check-in.",
+            "[PROACTIVE_CHECK] You are initiating an autonomous, caring check-in.",
             f"Current time : {time_str}  ({period})",
             "",
             "Context about this person:",
             mem_str,
             monitor_ctx,
             recent_ctx,
+            thought_ctx,
             "",
             "Task:",
             focus,

@@ -32,6 +32,7 @@ NORMAL_USER_TOOLS: frozenset[str] = frozenset({
     "close_camera",
     "recall_memory",
     "holo_studio",
+    "autonomous_think",
 })
 
 # High-privilege tools strictly gated behind Creator (3D Face + Passive Voice).

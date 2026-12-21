@@ -191,6 +191,13 @@ class HoloAvatar:
         self._lids = 1.0           # 1 = wide, 0 = shut; low while asleep
         self._brow_bias = 0.0      # concentration pulls the brows down
         self._glance = None        # (dx, dy, until_t) — a deliberate look
+        self._emotion = "calm"
+        self._emo_intensity = 0.6
+        self._emo_until = 0.0
+        self._emo_brow = 0.0
+        self._emo_lids = 0.0
+        self._emo_wide = 0.0
+        self._emo_sway = 1.0
 
         # ── viseme ──────────────────────────────────────────────────────────
         # Loudness alone only answers "how far open", which is why an RMS-driven
@@ -247,6 +254,18 @@ class HoloAvatar:
         if self._mouth < 0.002:
             self._mouth = 0.0
 
+    def set_emotion(self, emotion: str, intensity: float = 0.85, hold: float = 10.0) -> None:
+        """Set live emotional expression (blends smoothly in step())."""
+        from core.emotion import face_params
+        self._emotion = (emotion or "calm").strip().lower()
+        self._emo_intensity = max(0.0, min(1.0, float(intensity)))
+        self._emo_until = self._t + max(1.0, float(hold))
+        b, l, w, s = face_params(self._emotion, self._emo_intensity)
+        self._emo_brow = b
+        self._emo_lids = l
+        self._emo_wide = w
+        self._emo_sway = s
+
     def step(self, dt: float, amp: float, speaking: bool = False,
              muted: bool = False, state: str = "",
              v_open: float | None = None, v_wide: float = 0.0,
@@ -271,7 +290,7 @@ class HoloAvatar:
         # changes when PAI starts or stops talking jumps the phase by
         # t * rate * delta, which after a minute of uptime is several radians
         # and visibly teleports the head the instant a sentence ends.
-        speed = (1.0 if not muted else 0.55) * (1.25 if live else 1.0)
+        speed = (1.0 if not muted else 0.55) * (1.25 if live else 1.0) * self._emo_sway
         self._sway += dt * speed
         s = self._sway
         self._yaw = 0.26 * math.sin(s * 0.31) + 0.09 * math.sin(s * 0.73 + 1.3)
@@ -359,10 +378,13 @@ class HoloAvatar:
             brow_bias = 0.10 if st == "LISTENING" else 0.0
             lid_tgt = 1.0
 
+        if self._emotion != "calm" and t > self._emo_until:
+            self.set_emotion("calm", 0.55, 60.0)
+
         for i in (0, 1):
             self._gaze_bias[i] += (self._bias_tgt[i] - self._gaze_bias[i]) * 0.06
-        self._lids += (lid_tgt - self._lids) * 0.08
-        self._brow_bias += (brow_bias - self._brow_bias) * 0.06
+        self._lids += (max(0.18, min(1.18, lid_tgt + self._emo_lids)) - self._lids) * 0.08
+        self._brow_bias += ((brow_bias + self._emo_brow) - self._brow_bias) * 0.06
 
         # Gaze: saccades are near-instant jumps between fixations, and they get
         # more frequent when there is something to say. While thinking they slow
@@ -393,7 +415,7 @@ class HoloAvatar:
 
         # Lips lead the jaw slightly in real speech, so they track a touch
         # faster; they also relax to neutral the moment the voice stops.
-        wide_t = v_wide if (live and v_open is not None) else 0.0
+        wide_t = v_wide if (live and v_open is not None) else (self._emo_wide if not asleep else 0.0)
         self._wide += (max(-1.0, min(1.0, wide_t)) - self._wide) * _rate(dt, 0.030)
 
         self._glow += ((0.0 if muted else amp) - self._glow) * (

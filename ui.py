@@ -476,6 +476,7 @@ class HudCanvas(QWidget):
         except Exception:
             self.hud_style = "face"
         self._core_phase = 0.0
+        self.emotion     = "calm"
 
         self._tick       = 0
         self._scale      = 1.0
@@ -519,6 +520,15 @@ class HudCanvas(QWidget):
                 self._avatar.glance(dx, dy, hold)
         except Exception:
             pass
+
+    def set_emotion(self, emotion: str, intensity: float = 0.85, reason: str = "") -> None:
+        self.emotion = (emotion or "calm").strip().lower()
+        if self._avatar is not None:
+            try:
+                self._avatar.set_emotion(self.emotion, intensity=intensity, hold=12.0)
+            except Exception:
+                pass
+        self.update()
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: hand over a schedule of (level, openness, width) frames.
@@ -987,6 +997,8 @@ class HudCanvas(QWidget):
         else:
             sym = "●" if self._blink else "○"
             txt, col = f"{sym}  {self.state}", qcol(C.PRI)
+        if not self.muted and self.state not in ("SLEEPING", "INITIALISING", "STANDBY") and getattr(self, "emotion", "calm") != "calm":
+            txt = f"{txt}  ·  {self.emotion.upper()}"
         p.setPen(QPen(col, 1))
         p.setFont(QFont("Bahnschrift", 11, QFont.Weight.Bold))
         p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
@@ -3818,6 +3830,7 @@ class MainWindow(QMainWindow):
     _holo_close_sig = pyqtSignal()
     _holo_gest_sig  = pyqtSignal(bool)
     _holo_tf_sig    = pyqtSignal(object)                    # dict{zoom,explode,yaw,pitch}
+    _emotion_sig    = pyqtSignal(str, float, str)           # (emotion, intensity, reason)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -4250,6 +4263,7 @@ class MainWindow(QMainWindow):
         self._holo_close_sig.connect(lambda: self._holo_studio.hide())
         self._holo_gest_sig.connect(lambda en: self._holo_studio.set_gestures(en))
         self._holo_tf_sig.connect(self._on_holo_studio_transform)
+        self._emotion_sig.connect(self._apply_emotion)
         self._dev_mode_active = False
         self._pre_dev_accent: str | None = None
         self._cam_stop = threading.Event()
@@ -6723,6 +6737,9 @@ class MainWindow(QMainWindow):
         self._sync_hud_radial_meta()
         self.hud.update()
 
+    def _apply_emotion(self, emotion: str, intensity: float, reason: str = "") -> None:
+        self.hud.set_emotion(emotion, intensity=intensity, reason=reason)
+
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
@@ -7088,6 +7105,15 @@ class PaiUI:
         except Exception:
             pass
 
+    def set_emotion(self, emotion: str, intensity: float = 0.85, reason: str = "") -> None:
+        self.emotion = (emotion or "calm").strip().lower()
+        if self._avatar is not None:
+            try:
+                self._avatar.set_emotion(self.emotion, intensity=intensity, hold=12.0)
+            except Exception:
+                pass
+        self.update()
+
     @property
     def ptt_hold(self):
         return self._win.ptt_hold
@@ -7118,6 +7144,10 @@ class PaiUI:
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
+
+    def set_emotion(self, emotion: str, intensity: float = 0.85, reason: str = "") -> None:
+        """Thread-safe: update PAI's live facial/HUD emotion."""
+        self._win._emotion_sig.emit(str(emotion or "calm"), float(intensity), str(reason or ""))
 
     def enter_widget_mode(self, task_label: str = "") -> None:
         """Thread-safe: minimize main HUD and float the transparent orb widget on top."""

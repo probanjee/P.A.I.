@@ -158,11 +158,9 @@ def save_hud_style(style: str) -> None:
 def get_thinking_enabled() -> bool:
     """Whether the Live model may spend tokens thinking before it answers.
 
-    Off by default. A voice assistant is judged on how fast it starts talking,
-    and the reasoning that actually needs deliberation in this app is delegated
-    to the planning tools, which run on a separate non-Live model.
+    Enabled by default so PAI can reason independently before responding.
     """
-    return bool(load_api_keys().get("thinking_enabled", False))
+    return bool(load_api_keys().get("thinking_enabled", True))
 
 
 def save_thinking_enabled(enabled: bool) -> None:
