@@ -6852,7 +6852,11 @@ class _RootShim:
 
 class PaiUI:
     def __init__(self, face_path: str, size=None):
+        from desktop_identity import apply_qt_identity, set_windows_app_identity
+
+        set_windows_app_identity()
         self._app = QApplication.instance() or QApplication(sys.argv)
+        apply_qt_identity(self._app)
         self._app.setStyle("Fusion")
         from startup_splash import StartupSplash
 
