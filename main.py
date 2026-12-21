@@ -117,6 +117,7 @@ from core.wake_word            import (
 )
 from core.security             import SecurityManager
 from core                      import biometrics
+from core                      import dev_mode as _dev_mode
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
@@ -697,6 +698,7 @@ class PaiLive:
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         self._pending_wake_greeting: str | None = None
         self._wake_auth_busy   = False
+        self._wake_banner_shown = False
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -903,10 +905,7 @@ class PaiLive:
             self._wake_detector.reset_state()
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
-        self.ui.write_log(
-            f"SYS: Sleeping — {reason}. "
-            "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
-        )
+        self.ui.write_log(f"SYS: Sleeping — {reason}.")
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1489,7 +1488,34 @@ class PaiLive:
         manual = self._dashboard.get_manual_url()
         return url, key, f"{url}/auto-login?key={key}", manual
 
+    def _maybe_handle_dev_mode_phrase(self, text: str) -> bool:
+        """Intercept 'Prosenjit enable/disable developer mode' (Creator-only)."""
+        want: bool | None = None
+        if _dev_mode.is_dev_mode_enable_phrase(text):
+            want = True
+        elif _dev_mode.is_dev_mode_disable_phrase(text):
+            want = False
+        if want is None:
+            return False
+
+        allowed, deny_reason = self._security.is_tool_allowed("dev_mode")
+        if not allowed:
+            self.ui.write_log(f"SYS: 🔒 Developer Mode blocked ({self._security.mode}): {deny_reason}")
+            return True
+
+        action = "enable" if want else "disable"
+        if self._action_registry.has("dev_mode"):
+            try:
+                self._action_registry.run("dev_mode", {"action": action}, {"player": self.ui})
+            except Exception as e:
+                self.ui.write_log(f"ERR: Dev Mode failed — {e}")
+        else:
+            self.ui.set_dev_mode(want, str(_dev_mode.default_workspace_root()) if want else "")
+        return True
+
     def _on_text_command(self, text: str):
+        if self._maybe_handle_dev_mode_phrase(text):
+            return
         if not self._loop or not self.session:
             return
         # Respect wake-word sleep: a typed command must not be answered while
@@ -1823,6 +1849,29 @@ class PaiLive:
 
         loop   = asyncio.get_event_loop()
         result = "Done."
+
+        # Float the transparent orb widget over Windows apps while PAI operates them.
+        _WIDGET_TASK_LABELS = {
+            "open_app": "OPENING APP",
+            "browser_control": "BROWSER",
+            "computer_control": "DESKTOP",
+            "computer_settings": "SETTINGS",
+            "desktop": "DESKTOP",
+            "code_helper": "CODING",
+            "dev_agent": "CODING",
+            "file_controller": "FILES",
+            "youtube_video": "YOUTUBE",
+            "game_updater": "GAME UPDATE",
+            "send_message": "MESSAGING",
+        }
+        _widget_label = _WIDGET_TASK_LABELS.get(name)
+        if _widget_label is None and name == "screen_process" and str(args.get("angle", "screen")).lower() != "camera":
+            _widget_label = "SCREEN SCAN"
+        if _widget_label:
+            try:
+                self.ui.enter_widget_mode(_widget_label)
+            except Exception:
+                pass
 
         try:
             if name == "security_status":
@@ -2261,6 +2310,7 @@ class PaiLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                self._maybe_handle_dev_mode_phrase(full_in)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -2899,12 +2949,19 @@ class PaiLive:
                         self._dispatch_wake_greeting(_wake_prompt)
                     elif self._wake_enabled:
                         self._ensure_wake_detector()
-                        self._awake = False
-                        self.ui.set_state("SLEEPING")
-                        self.ui.write_log(
-                            "SYS: PAI online — sleeping. "
-                            "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
-                        )
+                        if _resumed_with and self._awake:
+                            # Keep an active conversation awake across context-preserving
+                            # reconnects (e.g. passive Creator voice verification).
+                            self.ui.set_state("LISTENING" if not self.ui.muted else "SLEEPING")
+                        else:
+                            self._awake = False
+                            self.ui.set_state("SLEEPING")
+                            if not self._wake_banner_shown:
+                                self._wake_banner_shown = True
+                                self.ui.write_log(
+                                    "SYS: PAI online — sleeping. "
+                                    "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
+                                )
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")

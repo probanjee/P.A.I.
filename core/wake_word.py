@@ -42,15 +42,15 @@ DEFAULT_THRESHOLD = 0.42
 _SUBFRAME_SAMPLES = 256          # 16 ms at 16 kHz
 _SUBFRAME_SECS = _SUBFRAME_SAMPLES / float(SAMPLE_RATE)
 _CLAP_MIN_GAP_SECS = 0.16        # ignore echo within 160 ms of a clap
-_CLAP_MAX_GAP_SECS = 1.35        # max gap between consecutive claps in one burst
-_CLAP_SETTLE_SECS = 0.60         # wait 0.60 s after last clap before finalizing count
-_IMPULSE_VERIFY_SECS = 0.096     # verify rapid decay 64-96 ms after peak
-_PAIR_WINDOW_SECS = 7.0          # phrase and claps may occur in either order within 7 s
+_CLAP_MAX_GAP_SECS = 1.45        # max gap between consecutive claps in one burst
+_CLAP_SETTLE_SECS = 0.90         # wait 0.90 s after last clap before finalizing count
+_IMPULSE_VERIFY_SECS = 0.096     # verify rapid decay 48-96 ms after peak
+_PAIR_WINDOW_SECS = 8.0          # phrase and claps may occur in either order within 8 s
 _FIRE_COOLDOWN_SECS = 2.0        # suppress duplicate fires right after waking
 
-_SPEECH_PREROLL_SECS = 0.38
-_SPEECH_HANGOVER_SECS = 0.42
-_SPEECH_MIN_VOICED_SECS = 0.28
+_SPEECH_PREROLL_SECS = 0.42
+_SPEECH_HANGOVER_SECS = 0.46
+_SPEECH_MIN_VOICED_SECS = 0.24
 _SPEECH_MAX_UTTERANCE_SECS = 3.80
 
 
@@ -93,8 +93,89 @@ WAKE_RULES: dict[str, dict] = {
 }
 
 
+# Optional scipy bandpass for cleaner speech recognition on noisy laptop mics.
+try:
+    from scipy.signal import butter as _butter, sosfiltfilt as _sosfiltfilt
+    _SPEECH_BP_SOS = _butter(4, [120, 4800], btype="bandpass", fs=SAMPLE_RATE, output="sos")
+except Exception:
+    _sosfiltfilt = None
+    _SPEECH_BP_SOS = None
+
+
+def _clean_speech_for_sapi(pcm_int16: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Denoise and normalize a speech utterance before feeding it to SAPI.
+
+    Laptop mic arrays mix steady fan rumble, high-frequency hiss, and low vocal
+    gain into short clips. Bandpass filtering + lightweight spectral subtraction
+    + peak normalization lifts real utterances cleanly above the noise floor
+    without sending any audio off-device.
+    """
+    x = np.asarray(pcm_int16, dtype=np.float32).reshape(-1) / 32768.0
+    if x.size == 0:
+        return np.zeros(0, dtype=np.int16)
+    x -= float(np.mean(x))
+    if _sosfiltfilt is not None and _SPEECH_BP_SOS is not None and sr == SAMPLE_RATE and x.size > 64:
+        try:
+            x = _sosfiltfilt(_SPEECH_BP_SOS, x).astype(np.float32)
+        except Exception:
+            pass
+
+    # Lightweight spectral subtraction using the quietest 20% of frames as noise profile
+    n_fft = 512
+    hop = 128
+    if x.size > n_fft * 2:
+        win = np.hanning(n_fft).astype(np.float32)
+        n_frames = 1 + (x.size - n_fft) // hop
+        frames = np.stack([x[i * hop : i * hop + n_fft] * win for i in range(n_frames)], axis=0)
+        f_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        n_q = max(2, int(n_frames * 0.20))
+        q_idx = np.argsort(f_rms)[:n_q]
+        spec = np.fft.rfft(frames, axis=1)
+        mag = np.abs(spec)
+        phase = np.angle(spec)
+        noise_mag = np.median(mag[q_idx], axis=0, keepdims=True)
+        clean_mag = np.maximum(mag - 1.4 * noise_mag, 0.08 * mag)
+        clean_frames = np.fft.irfft(clean_mag * np.exp(1j * phase), n=n_fft, axis=1).astype(np.float32)
+        out = np.zeros(x.size, dtype=np.float32)
+        wsum = np.zeros(x.size, dtype=np.float32)
+        for i in range(n_frames):
+            out[i * hop : i * hop + n_fft] += clean_frames[i] * win
+            wsum[i * hop : i * hop + n_fft] += win * win
+        x = out / np.maximum(wsum, 1e-6)
+
+    # Trim leading/trailing low-energy regions so clap bursts or long fan-noise
+    # tails do not bury the actual phrase before SAPI decodes it.
+    if x.size > n_fft * 4:
+        hop_t = 256
+        n_f = 1 + (x.size - n_fft) // hop_t
+        e = np.array([
+            float(np.sqrt(np.mean(x[i * hop_t : i * hop_t + n_fft] ** 2)))
+            for i in range(n_f)
+        ])
+        e_max = float(np.max(e))
+        if e_max > 1e-4:
+            active = np.where(e >= max(e_max * 0.14, 0.008))[0]
+            if active.size:
+                i0 = max(0, int(active[0]) * hop_t - int(0.16 * sr))
+                i1 = min(x.size, int(active[-1]) * hop_t + n_fft + int(0.18 * sr))
+                if (i1 - i0) >= int(0.25 * sr):
+                    x = x[i0:i1]
+
+    pk = float(np.max(np.abs(x)))
+    if pk > 1e-4:
+        x = x * (0.70 / pk)
+
+    # Clean short silence padding so SAPI sees crisp utterance boundaries
+    pad = np.zeros(int(0.24 * sr), dtype=np.float32)
+    x = np.concatenate([pad, x, pad])
+    return np.clip(x * 32767.0, -32767, 32767).astype(np.int16)
+
+
 # Persistent Windows SAPI recognizer script reading base64 WAV audio over stdin
 # via MemoryStream (zero disk I/O after startup).
+# Phrase-only grammars (no competing DictationGrammar): benchmarking showed
+# DictationGrammar actively hijacks noisy/accented wake phrases into unrelated
+# low-confidence text instead of matching the constrained wake grammars.
 _SAPI_WORKER_PS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -110,18 +191,29 @@ if ($null -eq $rec) {
     $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine
 }
 
+$rec.BabbleTimeout = [TimeSpan]::Zero
+$rec.InitialSilenceTimeout = [TimeSpan]::Zero
+$rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)
+$rec.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(550)
+
 $gCreator = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder((New-Object System.Speech.Recognition.Choices @(
     "hey pai wake up",
     "hey pi wake up",
     "hey pie wake up",
     "hey pay wake up",
     "hey p a i wake up",
+    "hey ai wake up",
+    "hey play wake up",
+    "a pai wake up",
+    "ok pai wake up",
+    "hi pai wake up",
     "hey pai wake me up",
     "pai wake up",
     "hey bye wake up",
     "hey bai wake up"
 )))))
 $gCreator.Name = "creator"
+$gCreator.Weight = 1.0
 
 $gNormal = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder((New-Object System.Speech.Recognition.Choices @(
     "hey prosenjit",
@@ -136,13 +228,10 @@ $gNormal = New-Object System.Speech.Recognition.Grammar((New-Object System.Speec
     "hi prosenjit"
 )))))
 $gNormal.Name = "normal"
-
-$gDict = New-Object System.Speech.Recognition.DictationGrammar
-$gDict.Name = "dictation"
+$gNormal.Weight = 1.0
 
 $rec.LoadGrammar($gCreator)
 $rec.LoadGrammar($gNormal)
-$rec.LoadGrammar($gDict)
 
 Write-Output "READY"
 [Console]::Out.Flush()
@@ -323,7 +412,7 @@ def match_wake_phrase(
         return None
 
     if re.search(
-        r"\b(hey|hi|ok)?\s*(pai|pi|pie|pay|bye|bai|p\s*a\s*i)\s+wake(\s+me)?\s+up\b",
+        r"\b(hey|hi|ok|a)?\s*(pai|pi|pie|pay|play|ai|bye|bai|p\s*a\s*i)\s+wake(\s+me)?\s+up\b",
         norm,
     ):
         return "creator"
@@ -499,8 +588,11 @@ class WakeWordDetector:
         self._logger = logger
         self._notify = notify or (lambda _msg: None)
 
-        self._queue: queue.Queue = queue.Queue(maxsize=64)
+        self._queue: queue.Queue = queue.Queue(maxsize=256)
         self._thread: threading.Thread | None = None
+        self._asr_queue: queue.Queue = queue.Queue(maxsize=8)
+        self._asr_thread: threading.Thread | None = None
+        self._state_lock = threading.Lock()
         self._running = False
         self._ready = False
 
@@ -541,6 +633,10 @@ class WakeWordDetector:
                 return False
         self._running = True
         self._ready = True
+        self._asr_thread = threading.Thread(
+            target=self._asr_loop, daemon=True, name="WakeWordASR"
+        )
+        self._asr_thread.start()
         self._thread = threading.Thread(
             target=self._loop, daemon=True, name="WakeWordThread"
         )
@@ -553,10 +649,11 @@ class WakeWordDetector:
 
     def stop(self) -> None:
         self._running = False
-        try:
-            self._queue.put_nowait(None)
-        except Exception:
-            pass
+        for q in (self._queue, self._asr_queue):
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
         self._sapi.stop()
         self._ready = False
 
@@ -567,16 +664,18 @@ class WakeWordDetector:
     def reset_state(self) -> None:
         """Clear pending clap/phrase buffers (called right when PAI wakes/sleeps)."""
         self._drain()
-        self._burst_claps.clear()
-        self._pending_claps = None
-        self._pending_phrase = None
-        self._impulse = None
-        self._history.clear()
-        self._speech_frames.clear()
-        self._speech_active = False
-        self._speech_voiced_secs = 0.0
-        self._speech_silence_secs = 0.0
-        self._sub_remainder = np.zeros(0, dtype=np.int16)
+        self._drain_queue(self._asr_queue)
+        with self._state_lock:
+            self._burst_claps.clear()
+            self._pending_claps = None
+            self._pending_phrase = None
+            self._impulse = None
+            self._history.clear()
+            self._speech_frames.clear()
+            self._speech_active = False
+            self._speech_voiced_secs = 0.0
+            self._speech_silence_secs = 0.0
+            self._sub_remainder = np.zeros(0, dtype=np.int16)
 
     def feed(self, frame_int16) -> None:
         """Non-blocking mic callback entry point (copies & queues raw PCM16)."""
@@ -645,30 +744,39 @@ class WakeWordDetector:
         sub_f = sub_i16.astype(np.float32) / 32768.0
         feat = _analyze_subframe(now, sub_f)
 
-        # Gentle noise floor adaptation only during quiet frames
-        if feat.rms < max(0.020, self._noise_rms * 2.5):
-            self._noise_rms = 0.96 * self._noise_rms + 0.04 * max(0.0015, feat.rms)
+        # Asymmetric noise floor tracker: follows quiet floor down quickly and
+        # creeps up slowly only during non-speech frames so steady laptop fan
+        # noise never pushes speech_thresh above normal conversational volume.
+        if not self._speech_active:
+            if feat.rms < self._noise_rms:
+                self._noise_rms = 0.85 * self._noise_rms + 0.15 * max(0.0015, feat.rms)
+            elif feat.rms < min(0.018, self._noise_rms * 2.0 + 0.005):
+                self._noise_rms = 0.96 * self._noise_rms + 0.04 * feat.rms
 
         # ── 1. Impulse-envelope clap detection (verified after 96 ms decay) ──
         self._update_impulse_tracker(now, feat)
         self._history.append(feat)
 
-        if self._burst_claps and (now - self._burst_claps[-1]) >= _CLAP_SETTLE_SECS:
+        if (
+            self._burst_claps
+            and self._impulse is None
+            and (now - self._burst_claps[-1]) >= _CLAP_SETTLE_SECS
+        ):
             count = len(self._burst_claps)
             last_at = self._burst_claps[-1]
             self._burst_claps.clear()
             self._on_clap_burst_settled(count, last_at)
 
         # ── 2. Audio utterance segmentation (broadband speech energy) ────────
-        in_impulse = (
-            (self._impulse is not None and (now - self._impulse["start_t"]) <= 0.10)
-            or ((now - self._last_clap_ts) <= 0.06)
-        )
-        speech_thresh = max(0.014, self._noise_rms * 2.8)
+        # Never zero out frames for an unverified impulse candidate: loud speech
+        # attacks ("H", "P", "T", "K") open _impulse while tracking, and muting
+        # them destroys syllables before SAPI decodes the phrase.
+        recent_clap = (now - self._last_clap_ts) <= 0.08
+        speech_thresh = max(0.011, min(0.026, self._noise_rms * 2.1))
         is_speech_frame = (
-            not in_impulse
+            not recent_clap
             and feat.rms >= speech_thresh
-            and (feat.speech_band_ratio >= 0.25 or feat.hi_ratio < 0.75)
+            and (feat.speech_band_ratio >= 0.20 or feat.hi_ratio < 0.80)
         )
 
         if is_speech_frame:
@@ -681,9 +789,7 @@ class WakeWordDetector:
             self._speech_voiced_secs += _SUBFRAME_SECS
             self._speech_silence_secs = 0.0
         elif self._speech_active:
-            self._speech_frames.append(
-                np.zeros_like(sub_i16) if in_impulse else sub_i16.copy()
-            )
+            self._speech_frames.append(sub_i16.copy())
             self._speech_silence_secs += _SUBFRAME_SECS
             total_secs = len(self._speech_frames) * _SUBFRAME_SECS
             if (
@@ -692,30 +798,31 @@ class WakeWordDetector:
             ):
                 self._finalize_speech_utterance(now)
         else:
-            self._preroll.append(
-                np.zeros_like(sub_i16) if in_impulse else sub_i16.copy()
-            )
+            self._preroll.append(sub_i16.copy())
 
-        if self._pending_claps and (now - self._pending_claps["at"]) > _PAIR_WINDOW_SECS:
-            self._pending_claps = None
-        if self._pending_phrase and (now - self._pending_phrase["at"]) > _PAIR_WINDOW_SECS:
-            self._pending_phrase = None
+        with self._state_lock:
+            if self._pending_claps and (now - self._pending_claps["at"]) > _PAIR_WINDOW_SECS:
+                self._pending_claps = None
+            if self._pending_phrase and (now - self._pending_phrase["at"]) > _PAIR_WINDOW_SECS:
+                self._pending_phrase = None
 
     def _update_impulse_tracker(self, now: float, feat: _SubframeFeatures) -> None:
-        """Track sharp impulsive attacks and confirm hand claps via rapid decay."""
+        """Track sharp impulsive attacks and confirm hand claps via rapid decay.
+
+        Tuned for real laptop microphone arrays (lower far-field peaks, gentle
+        high-frequency rolloff, and short room reverberation) while still
+        rejecting sustained vowels, hums, and low-frequency thumps.
+        """
         if self._impulse is None:
             if (now - self._last_clap_ts) < _CLAP_MIN_GAP_SECS:
                 return
-            if (
-                feat.peak >= 0.09
-                and feat.rms >= max(0.022, self._noise_rms * 4.5)
-                and feat.hi_ratio >= 0.48
-                and feat.ultrahi_ratio >= 0.22
-            ):
-                # Measure preceding 48 ms before this attack
+            # Start tracking on any sharp amplitude jump; verify spectral clap
+            # signature across the full 36 ms attack window so a transient that
+            # straddles a 16 ms subframe boundary never poisons its own pre_rms.
+            if feat.peak >= 0.045 and feat.rms >= max(0.012, self._noise_rms * 3.2):
                 prev = list(self._history)[-3:]
                 pre_rms = max([f.rms for f in prev], default=0.002)
-                if feat.rms < max(0.025, pre_rms * 2.4):
+                if feat.rms < max(0.013, pre_rms * 2.0):
                     return
                 self._impulse = {
                     "start_t": now,
@@ -732,15 +839,16 @@ class WakeWordDetector:
         imp = self._impulse
         elapsed_from_peak = now - imp["peak_t"]
 
-        # Track higher peak only within initial 32 ms attack window
-        if elapsed_from_peak <= 0.036 and feat.rms > imp["peak_rms"]:
-            imp["peak_t"] = now
-            imp["peak"] = max(imp["peak"], feat.peak)
-            imp["peak_rms"] = feat.rms
+        # Track higher peak and spectral peak across the 36 ms attack window
+        if elapsed_from_peak <= 0.036:
             imp["peak_hi"] = max(imp["peak_hi"], feat.hi_ratio)
             imp["peak_uhi"] = max(imp["peak_uhi"], feat.ultrahi_ratio)
-            imp["post_samples"].clear()
-            return
+            if feat.rms > imp["peak_rms"]:
+                imp["peak_t"] = now
+                imp["peak"] = max(imp["peak"], feat.peak)
+                imp["peak_rms"] = feat.rms
+                imp["post_samples"].clear()
+                return
 
         if 0.048 <= elapsed_from_peak <= _IMPULSE_VERIFY_SECS:
             imp["post_samples"].append(feat.rms)
@@ -750,14 +858,14 @@ class WakeWordDetector:
             post_rms = float(np.mean(post_vals)) if post_vals else feat.rms
             self._impulse = None
 
-            # Verify sharp pre-jump + rapid exponential decay (rejects sustained vowels/fricatives)
+            # Verify sharp pre-jump + rapid decay (rejects sustained vowels/fricatives)
             decay_ratio = post_rms / (imp["peak_rms"] + 1e-6)
             attack_ratio = imp["peak_rms"] / (imp["pre_rms"] + 1e-6)
             if (
-                decay_ratio <= 0.45
-                and attack_ratio >= 2.8
-                and imp["peak_hi"] >= 0.48
-                and imp["peak_uhi"] >= 0.22
+                decay_ratio <= 0.60
+                and attack_ratio >= 2.2
+                and imp["peak_hi"] >= 0.34
+                and imp["peak_uhi"] >= 0.10
             ):
                 clap_t = imp["peak_t"]
                 if (clap_t - self._last_clap_ts) >= _CLAP_MIN_GAP_SECS:
@@ -765,6 +873,17 @@ class WakeWordDetector:
                         self._burst_claps.clear()
                     self._burst_claps.append(clap_t)
                     self._last_clap_ts = clap_t
+
+    def _asr_loop(self) -> None:
+        while self._running:
+            try:
+                job = self._asr_queue.get()
+                if job is None or not self._running:
+                    break
+                audio, utter_t = job
+                self._recognize_utterance(audio, utter_t)
+            except Exception as e:
+                self._logger(f"Wake word ASR error: {e}")
 
     def _finalize_speech_utterance(self, now: float) -> None:
         frames = self._speech_frames
@@ -778,11 +897,30 @@ class WakeWordDetector:
             return
 
         audio = np.concatenate(frames)
-        if float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2))) < 0.010:
+        if float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2))) < 0.006:
             return
 
-        res = self._sapi.recognize(audio, sr=SAMPLE_RATE)
+        # In live threaded mode, offload blocking SAPI decode so the 16 ms clap
+        # detector keeps running smoothly while speech is being transcribed.
+        if self._asr_thread is not None and self._running:
+            try:
+                self._asr_queue.put_nowait((audio, now))
+            except queue.Full:
+                pass
+            return
+
+        self._recognize_utterance(audio, now)
+
+    def _recognize_utterance(self, audio: np.ndarray, now: float) -> None:
+        raw_rms = float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2)))
+        cleaned = _clean_speech_for_sapi(audio, sr=SAMPLE_RATE)
+        res = self._sapi.recognize(cleaned, sr=SAMPLE_RATE)
         if not res:
+            self._logger(f"Speech check ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}): no SAPI response")
+            return
+
+        if res.get("error"):
+            self._logger(f"SAPI error: {res.get('error')}")
             return
 
         grammar = str(res.get("grammar") or "")
@@ -790,55 +928,77 @@ class WakeWordDetector:
         conf = float(res.get("conf") or 0.0)
         role = match_wake_phrase(text, grammar=grammar, conf=conf, threshold=self._threshold)
         if role is None:
+            self._logger(
+                f"Speech ignored ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}): "
+                f"grammar={grammar!r} text={text!r} conf={conf:.2f}"
+            )
             return
 
-        self._logger(f"Phrase matched: role={role} text='{text}' conf={conf:.2f}")
-        self._pending_phrase = {
-            "role": role,
-            "text": text,
-            "conf": conf,
-            "at": now,
-            "audio": audio,
-        }
-        matched_now = self._try_pair_and_fire(now)
-        if not matched_now and not self._pending_claps:
-            rule = WAKE_RULES[role]
-            self._notify(
-                f"Wake: '{rule['phrase']}' heard — clap {rule['required_claps']} times to wake."
-            )
+        self._logger(f"Phrase matched: role={role} text='{text}' conf={conf:.2f} (rms={raw_rms:.3f})")
+        matched_now = False
+        notify_msg = None
+        event = None
+        with self._state_lock:
+            self._pending_phrase = {
+                "role": role,
+                "text": text,
+                "conf": conf,
+                "at": now,
+                "audio": audio,
+            }
+            matched_now, event, notify_msg = self._pop_pair_if_ready(now)
+            if not matched_now and not notify_msg and not self._pending_claps:
+                rule = WAKE_RULES[role]
+                notify_msg = (
+                    f"Wake: '{rule['phrase']}' heard — clap {rule['required_claps']} times to wake."
+                )
+        if notify_msg:
+            self._notify(notify_msg)
+        if event is not None:
+            self._emit_wake_event(event)
 
     def _on_clap_burst_settled(self, count: int, at_ts: float) -> None:
         self._logger(f"Clap burst settled: count={count}")
         if count not in (2, 3):
             return
-        self._pending_claps = {"count": count, "at": at_ts}
-        matched_now = self._try_pair_and_fire(at_ts)
-        if not matched_now and not self._pending_phrase:
-            role_hint = "creator" if count == 2 else "normal"
-            rule = WAKE_RULES[role_hint]
-            self._notify(
-                f"Wake: {count} claps heard — say '{rule['phrase']}' to wake."
-            )
+        matched_now = False
+        notify_msg = None
+        event = None
+        with self._state_lock:
+            self._pending_claps = {"count": count, "at": at_ts}
+            matched_now, event, notify_msg = self._pop_pair_if_ready(at_ts)
+            if not matched_now and not notify_msg and not self._pending_phrase:
+                role_hint = "creator" if count == 2 else "normal"
+                rule = WAKE_RULES[role_hint]
+                notify_msg = (
+                    f"Wake: {count} claps heard — say '{rule['phrase']}' to wake."
+                )
+        if notify_msg:
+            self._notify(notify_msg)
+        if event is not None:
+            self._emit_wake_event(event)
 
-    def _try_pair_and_fire(self, now: float) -> bool:
+    def _pop_pair_if_ready(self, now: float) -> tuple[bool, dict | None, str | None]:
+        """Must be called with ``self._state_lock`` held."""
         if not self._pending_phrase or not self._pending_claps:
-            return False
+            return False, None, None
 
         p = self._pending_phrase
         c = self._pending_claps
         if abs(p["at"] - c["at"]) > _PAIR_WINDOW_SECS:
-            return False
+            return False, None, None
         if (now - self._last_fire_ts) < _FIRE_COOLDOWN_SECS:
-            return False
+            return False, None, None
 
         role = p["role"]
         required_claps = WAKE_RULES[role]["required_claps"]
         if c["count"] != required_claps:
-            self._notify(
+            return (
+                False,
+                None,
                 f"Wake: '{WAKE_RULES[role]['phrase']}' needs {required_claps} claps "
-                f"(heard {c['count']})."
+                f"(heard {c['count']}).",
             )
-            return False
 
         self._last_fire_ts = now
         self._pending_phrase = None
@@ -854,8 +1014,11 @@ class WakeWordDetector:
             "claps": c["count"],
             "audio": p["audio"],
         }
+        return True, event, None
+
+    def _emit_wake_event(self, event: dict) -> None:
         self._logger(
-            f"WAKE FIRED: role={role} phrase='{p['text']}' claps={c['count']}"
+            f"WAKE FIRED: role={event['role']} phrase='{event['recognized_text']}' claps={event['claps']}"
         )
         try:
             if self._on_wake_event is not None:
@@ -864,11 +1027,14 @@ class WakeWordDetector:
                 self._on_detect()
         except Exception as e:
             self._logger(f"Wake word: callback error — {e}")
-        return True
 
-    def _drain(self) -> None:
+    @staticmethod
+    def _drain_queue(q: queue.Queue) -> None:
         try:
             while True:
-                self._queue.get_nowait()
+                q.get_nowait()
         except Exception:
             pass
+
+    def _drain(self) -> None:
+        self._drain_queue(self._queue)

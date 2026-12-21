@@ -51,7 +51,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
@@ -60,6 +60,12 @@ try:
     from core.avatar import HoloAvatar
 except Exception:      # pragma: no cover — HUD must never die over cosmetics
     HoloAvatar = None
+
+try:
+    from core.reactor_orb import BG_COLOR as _ORB_BG, ReactorOrb
+except Exception:      # pragma: no cover — falls back to legacy _paint_core
+    ReactorOrb = None
+    _ORB_BG = None
 
 
 def _base_dir() -> Path:
@@ -182,6 +188,14 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
                for k in old if old[k].lower() != new.get(k, old[k]).lower()}
     if not mapping:
         return
+    # Also swap rgba(r, g, b, prefixes used by translucent glass panels.
+    rgb_mapping: dict[str, str] = {}
+    for o_hex, n_hex in mapping.items():
+        oc, nc = QColor(o_hex), QColor(n_hex)
+        op = f"rgba({oc.red()}, {oc.green()}, {oc.blue()},"
+        np_ = f"rgba({nc.red()}, {nc.green()}, {nc.blue()},"
+        if op != np_:
+            rgb_mapping[op] = np_
     app = QApplication.instance()
     if app is None:
         return
@@ -193,6 +207,9 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
                 for o, n in mapping.items():
                     if o in s2:
                         s2 = s2.replace(o, n)
+                for o, n in rgb_mapping.items():
+                    if o in s2:
+                        s2 = s2.replace(o, n)
                 if s2 != ss:
                     w.setStyleSheet(s2)
             w.update()
@@ -202,6 +219,12 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
 
 def qcol(h: str, a: int = 255) -> QColor:
     c = QColor(h); c.setAlpha(a); return c
+
+
+def _glass_rgba(h: str, a: int = 44) -> str:
+    """Return a CSS ``rgba(...)`` string from hex colour ``h`` at alpha ``a`` (0–255)."""
+    c = QColor(h)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {max(0, min(255, int(a)))})"
 
 
 # ── Windows GPU via NVML DLL (no subprocess, no console window) ──────────────
@@ -405,23 +428,32 @@ _metrics = _SysMetrics()
 class HudCanvas(QWidget):
     def __init__(self, face_path: str, assistant_name: str = "J.A.R.V.I.S", parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(300, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self.muted    = False
         self.speaking = False
         self.state    = "INITIALISING"
+        self.dev_mode = False
         self._assistant_name = assistant_name
 
         # The holographic head that fills the HUD. If it could not be imported
-        # we fall back to the old glowing core so the panel is never empty.
+        # we fall back to the reactor orb so the panel is never empty.
         self._avatar = None
         if HoloAvatar is not None:
             try:
                 self._avatar = HoloAvatar()
             except Exception:
                 self._avatar = None
+
+        # Reference-faithful 3D gyroscopic reactor orb (used when hud_style == "core").
+        self._orb = None
+        if ReactorOrb is not None:
+            try:
+                self._orb = ReactorOrb(label="P.A.I.")
+            except Exception:
+                self._orb = None
 
         # Which centrepiece to draw. Read once here and changed live by the
         # settings toggle; the avatar object is kept either way so switching
@@ -612,6 +644,9 @@ class HudCanvas(QWidget):
                               v_open=v_open, v_wide=v_wide or 0.0,
                               v_level=v_level, v_seq=v_seq,
                               v_hop=(sched[2] if sched is not None else 0.02))
+        elif self._orb is not None:
+            self._orb.step(dt, amp, speaking=self.speaking,
+                           muted=self.muted, state=self.state)
         else:
             # Fallback core: slow "breathing" base target, lifted by the level.
             if now - self._last_t > (0.12 if self.speaking else 0.5):
@@ -654,7 +689,8 @@ class HudCanvas(QWidget):
         # so a sleeping HUD stops pinning a CPU core. The visuals stay smooth
         # either way because the animation state keeps stepping at 60 Hz.
         self._paint_tick = (self._paint_tick + 1) % 6
-        active = (self.speaking or amp > 0.02
+        _orb_active = self._orb is not None and (self._avatar is None or self.hud_style != "face")
+        active = (_orb_active or self.speaking or amp > 0.02
                   or self.state in ("THINKING", "PROCESSING"))
         if _blinked or (self._paint_tick % 2 == 0 if active
                         else self._paint_tick % 3 == 0):
@@ -844,24 +880,29 @@ class HudCanvas(QWidget):
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), qcol(C.BG))
+        _use_orb = self._orb is not None and (self._avatar is None or self.hud_style != "face")
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        if _use_orb:
+            p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        else:
+            p.fillRect(self.rect(), qcol(C.BG, 88))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         W, H = self.width(), self.height()
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
-        # grid dots — blitted from a cached layer; rebuilt only when the size
-        # or the theme's ghost colour changes (so live re-theming still works).
-        _gkey = (W, H, C.PRI_GHO)
-        if self._grid_cache is None or self._grid_key != _gkey:
-            self._grid_cache = self._make_grid(W, H)
-            self._grid_key   = _gkey
-        p.drawPixmap(0, 0, self._grid_cache)
+        if not _use_orb:
+            # grid dots — blitted from a cached layer; rebuilt only when the size
+            # or the theme's ghost colour changes (so live re-theming still works).
+            _gkey = (W, H, C.PRI_GHO)
+            if self._grid_cache is None or self._grid_key != _gkey:
+                self._grid_cache = self._make_grid(W, H)
+                self._grid_key   = _gkey
+            p.drawPixmap(0, 0, self._grid_cache)
 
         # ── holographic head ────────────────────────────────────────────────
-        # Sized to the band between the top of the canvas and the status line,
-        # capped by width, so it fills the HUD at any window size — including
-        # fullscreen — without ever colliding with the status text below.
+        # Leave room for the state text and waveform below the graphic.
         _sy_status = cy + fw * 0.40
         if self._avatar is not None and self.hud_style == "face":
             _band_t = 12.0
@@ -883,35 +924,58 @@ class HudCanvas(QWidget):
                     _acc = qcol(C.PRI)
             self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(C.BG))
 
-        # reactor core — the other centrepiece, and the fallback if the head
-        # could not be built. There is no third path: the old face.png branch
-        # was unreachable (no such file ships) and the bare orb it fell through
-        # to is what this replaces.
+        # 3D gyroscopic reactor orb — plays full 3D timeline while SLEEPING,
+        # stays front-facing while awake, and follows HUD theme/state colours.
+        elif _use_orb:
+            _band_t = 8.0
+            _band_h = max(60.0, _sy_status - 10.0 - _band_t)
+            # Sized with margin so the expanded 3D diagonal axis, rear dial
+            # brackets and outer dotted halo stay inside the canvas.
+            _r = min(W * 0.320, _band_h * 0.340)
+            if self.muted:
+                _orb_pri = _orb_acc = qcol(C.MUTED_C)
+            elif self.dev_mode:
+                _orb_pri = QColor("#ff1e3a")
+                _orb_acc = QColor(255, 78, 46) if self.speaking else QColor(255, 34, 88)
+            elif self.speaking:
+                _orb_pri = qcol(C.ACC)
+                _orb_acc = QColor(255, 68, 24)
+            elif self.state in ("THINKING", "PROCESSING"):
+                _orb_pri = qcol(C.ACC2)
+                _orb_acc = QColor(255, 148, 0)
+            elif self.state == "LISTENING":
+                _orb_pri = qcol(C.GREEN)
+                _orb_acc = QColor(0, 206, 128)
+            else:
+                _orb_pri = qcol(C.PRI)
+                _orb_acc = None
+            self._orb.paint(p, cx, _band_t + _band_h * 0.515, _r, W, H,
+                            primary=_orb_pri, accent=_orb_acc, transparent=True)
+
         else:
             _band_t = 12.0
             _band_h = max(60.0, _sy_status - 12.0 - _band_t)
             _r = min(W * 0.46, _band_h / 2.0)
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
-        # status text
+        # State text belongs to the full HUD.
         sy = _sy_status
         if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
+            txt, col = "⊘  MUTED", qcol(C.MUTED_C)
         elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
+            txt, col = "●  SPEAKING", qcol(C.ACC)
         elif self.state == "THINKING":
             sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
+            txt, col = f"{sym}  THINKING", qcol(C.ACC2)
         elif self.state == "PROCESSING":
             sym = "▷" if self._blink else "▶"
             txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
         elif self.state == "LISTENING":
             sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
+            txt, col = f"{sym}  LISTENING", (QColor("#ff2a44") if (_use_orb and self.dev_mode) else qcol(C.GREEN))
         else:
             sym = "●" if self._blink else "○"
             txt, col = f"{sym}  {self.state}", qcol(C.PRI)
-
         p.setPen(QPen(col, 1))
         p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
         p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
@@ -932,13 +996,297 @@ class HudCanvas(QWidget):
                 shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
                 idle    = 3.0 + 2.0 * math.sin(self._tick * 0.09 + i * 0.6)
                 hgt     = int(max(2, min(24, idle + amp * 22.0 * env * shimmer)))
-                if amp > 0.05:
+                if _use_orb:
+                    # Match the active HUD state colour (or crimson in Dev Mode)
+                    _w_base = (QColor("#ff1e3a") if self.dev_mode
+                               else qcol(C.ACC) if self.speaking
+                               else qcol(C.ACC2) if self.state in ("THINKING", "PROCESSING")
+                               else qcol(C.GREEN) if self.state == "LISTENING"
+                               else qcol(C.PRI))
+                    if amp > 0.05:
+                        cl = _w_base if hgt > 12 else QColor(_w_base.red() // 2, _w_base.green() // 2, _w_base.blue() // 2)
+                    else:
+                        cl = QColor(_w_base.red() // 3, _w_base.green() // 3, _w_base.blue() // 3)
+                elif amp > 0.05:
                     cl = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
                 else:
                     cl = qcol(C.BORDER_B)
             p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
 
         p.end()   # end deterministically so the backing store never flushes an active painter
+
+
+class _DragHeader(QWidget):
+    """Frameless-window draggable header bar (mouse & touch drag, double-click max)."""
+
+    def __init__(self, win: QMainWindow, parent=None):
+        super().__init__(parent)
+        self._win = win
+        self._drag_offset: QPoint | None = None
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and not self._win.isMaximized()
+                and not self._win.isFullScreen()):
+            self._drag_offset = event.globalPosition().toPoint() - self._win.frameGeometry().topLeft()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._win.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._win.isMaximized():
+                self._win.showNormal()
+            else:
+                self._win.showMaximized()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class OrbWidget(QWidget):
+    """Floating, always-on-top, fully transparent desktop orb widget.
+
+    Appears automatically when P.A.I. works on Windows apps or when the main
+    window is minimized. Drag anywhere to reposition, double-click (or hover
+    the restore button) to return to the full HUD, or right-click for actions.
+    """
+
+    restore_requested   = pyqtSignal()
+    mute_requested      = pyqtSignal()
+    interrupt_requested = pyqtSignal()
+    hide_requested      = pyqtSignal()
+
+    _W, _H = 220, 208
+
+    def __init__(self, label: str = "P.A.I."):
+        super().__init__(None)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setFixedSize(self._W, self._H)
+        self.setToolTip("P.A.I. — Drag to move · Double-click to open HUD · Right-click for menu")
+
+        self.state = "READY"
+        self.speaking = False
+        self.muted = False
+        self.dev_mode = False
+        self._task_label = ""
+        self._live_amp = 0.0
+        self._amp_disp = 0.0
+        self._drag_offset: QPoint | None = None
+        self._moved_by_user = False
+        self._last_step_t = time.time()
+        self._paint_tick = 0
+
+        self._orb = ReactorOrb(label=label) if ReactorOrb is not None else None
+
+        self._restore_btn = QPushButton("⤢", self)
+        self._restore_btn.setFixedSize(22, 22)
+        self._restore_btn.move(self._W - 28, 6)
+        self._restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._restore_btn.setToolTip("Open full P.A.I. HUD")
+        self._restore_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(6, 16, 24, 150);
+                color: rgba(220, 245, 255, 230);
+                border: 1px solid rgba(120, 210, 240, 110);
+                border-radius: 11px;
+                font-size: 11px;
+                padding: 0;
+            }
+            QPushButton:hover {
+                background: rgba(20, 42, 60, 210);
+                color: #ffffff;
+                border-color: rgba(160, 230, 255, 200);
+            }
+        """)
+        self._restore_btn.clicked.connect(self.restore_requested.emit)
+        self._restore_btn.hide()
+
+        self._tmr = QTimer(self)
+        self._tmr.timeout.connect(self._step)
+        self._tmr.start(16)
+
+        self._place_default()
+
+    def _place_default(self) -> None:
+        if self._moved_by_user:
+            return
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return
+        ag = scr.availableGeometry()
+        self.move(ag.right() - self._W - 22, ag.bottom() - self._H - 22)
+
+    def set_task(self, label: str = "") -> None:
+        self._task_label = (label or "").strip().upper()[:24]
+        if self.isVisible():
+            self.update()
+
+    def set_audio_level(self, level: float) -> None:
+        try:
+            lv = max(0.0, min(1.0, float(level)))
+            if lv > self._live_amp:
+                self._live_amp = lv
+        except (TypeError, ValueError):
+            pass
+
+    def _state_colors(self) -> tuple[QColor, QColor | None, str]:
+        if self.muted:
+            return qcol(C.MUTED_C), qcol(C.MUTED_C), "MUTED"
+        if self.dev_mode:
+            return QColor("#ff1e3a"), QColor(255, 58, 72), (self._task_label or "DEV MODE")
+        if self.speaking:
+            return qcol(C.ACC), QColor(255, 68, 24), (self._task_label or "SPEAKING")
+        if self.state in ("THINKING", "PROCESSING"):
+            return qcol(C.ACC2), QColor(255, 148, 0), (self._task_label or self.state)
+        if self.state == "LISTENING":
+            return qcol(C.GREEN), QColor(0, 206, 128), (self._task_label or "LISTENING")
+        return qcol(C.PRI), None, (self._task_label or self.state)
+
+    def _step(self) -> None:
+        now = time.time()
+        dt = now - self._last_step_t
+        self._last_step_t = now
+        self._live_amp *= 0.86
+        self._amp_disp += (self._live_amp - self._amp_disp) * 0.45
+        if not self.isVisible():
+            return
+        if self._orb is not None:
+            self._orb.step(dt, self._amp_disp, speaking=self.speaking,
+                           muted=self.muted, state=self.state)
+        self._paint_tick = (self._paint_tick + 1) % 2
+        if self._paint_tick == 0:
+            self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        pri, acc, _ = self._state_colors()
+        cx = self._W * 0.5
+        cy = 104.0
+        r = 68.0
+        # Invisible 1/255 alpha hit-test disc so Windows never treats the open
+        # transparent gaps inside the orb as click-through (enables easy mouse
+        # and touch dragging anywhere on the orb!).
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 1))
+        p.drawEllipse(QPointF(cx, cy), r * 1.18, r * 1.18)
+        if self._orb is not None:
+            self._orb.paint(p, cx, cy, r, self._W, self._H,
+                            primary=pri, accent=acc, transparent=True)
+        else:
+            p.setPen(QPen(pri, 2))
+            p.drawEllipse(QPointF(cx, cy), r * 0.55, r * 0.55)
+
+        p.end()
+
+    def enterEvent(self, event):
+        self._restore_btn.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._restore_btn.hide()
+        super().leaveEvent(event)
+
+    def event(self, ev):
+        et = ev.type()
+        if et in (ev.Type.TouchBegin, ev.Type.TouchUpdate, ev.Type.TouchEnd):
+            pts = ev.points()
+            if pts:
+                gp = pts[0].globalPosition().toPoint()
+                if et == ev.Type.TouchBegin:
+                    self._drag_offset = gp - self.frameGeometry().topLeft()
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                elif et == ev.Type.TouchUpdate and self._drag_offset is not None:
+                    self._moved_by_user = True
+                    self.move(gp - self._drag_offset)
+                elif et == ev.Type.TouchEnd:
+                    self._drag_offset = None
+                    self.setCursor(Qt.CursorShape.OpenHandCursor)
+                ev.accept()
+                return True
+        return super().event(ev)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._moved_by_user = True
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.restore_requested.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu { background: rgba(6, 14, 22, 230); color: #e2f7ff;
+                    border: 1px solid rgba(0, 212, 255, 110); padding: 4px; }
+            QMenu::item { padding: 5px 14px; }
+            QMenu::item:selected { background: rgba(0, 212, 255, 60); }
+        """)
+        a_open = menu.addAction("Open P.A.I. HUD")
+        a_mute = menu.addAction("Unmute Mic" if self.muted else "Mute Mic")
+        a_intr = menu.addAction("Interrupt")
+        menu.addSeparator()
+        a_hide = menu.addAction("Hide Widget")
+        chosen = menu.exec(event.globalPos())
+        if chosen == a_open:
+            self.restore_requested.emit()
+        elif chosen == a_mute:
+            self.mute_requested.emit()
+        elif chosen == a_intr:
+            self.interrupt_requested.emit()
+        elif chosen == a_hide:
+            self.hide_requested.emit()
+
 
 class MetricBar(QWidget):
 
@@ -966,8 +1314,8 @@ class MetricBar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
 
-        p.setBrush(QBrush(qcol(C.PANEL2)))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
+        p.setBrush(QBrush(qcol(C.PANEL2, 74)))
+        p.setPen(QPen(qcol(C.BORDER_A, 165), 1))
         p.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 4, 4)
 
         bar_h   = 4
@@ -976,7 +1324,7 @@ class MetricBar(QWidget):
         bar_x   = 6
         fill_w  = int(bar_w * self._value / 100)
 
-        p.setBrush(QBrush(qcol(C.BAR_BG)))
+        p.setBrush(QBrush(qcol(C.BAR_BG, 110)))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 2, 2)
 
@@ -1014,7 +1362,7 @@ class LogWidget(QTextEdit):
         self.setFont(QFont("Courier New", 9))
         self.setStyleSheet(f"""
             QTextEdit {{
-                background: {C.PANEL};
+                background: {_glass_rgba(C.PANEL, 48)};
                 color: {C.TEXT};
                 border: 1px solid {C.BORDER};
                 border-radius: 4px;
@@ -1022,7 +1370,7 @@ class LogWidget(QTextEdit):
                 selection-background-color: {C.PRI_GHO};
             }}
             QScrollBar:vertical {{
-                background: {C.BG};
+                background: transparent;
                 width: 8px;
                 border: none;
             }}
@@ -1231,7 +1579,8 @@ class _DropCanvas(QWidget):
         pad  = 6
         rect = QRectF(pad, pad, W - pad * 2, H - pad * 2)
 
-        bg_col = qcol("#001a24" if z._drag_over else ("#001218" if z._hovering else C.PANEL))
+        bg_col = qcol("#001a24" if z._drag_over else ("#001218" if z._hovering else C.PANEL),
+                      105 if z._drag_over else (78 if z._hovering else 52))
         p.setBrush(QBrush(bg_col)); p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(rect, 6, 6)
 
@@ -3339,6 +3688,8 @@ class MainWindow(QMainWindow):
     _sec_sig        = pyqtSignal(str, str, str)             # (badge_text, color_key, tooltip)
     _scan_mode_sig  = pyqtSignal(bool, str)                 # (active, header_label)
     _sec_lock_sig   = pyqtSignal(bool, str)                 # (locked, detail)
+    _widget_mode_sig = pyqtSignal(bool, str)                # (enter_widget, task_label)
+    _dev_mode_sig   = pyqtSignal(bool, str)                 # (enabled, workspace)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -3355,6 +3706,10 @@ class MainWindow(QMainWindow):
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle("Pai ∂")
+        # Frameless + per-pixel translucent background (required together on Windows
+        # so transparent regions show the real desktop instead of a solid black frame).
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         icon_path = CONFIG_DIR / "pai.ico"
         if not icon_path.exists():
             self._build_pai_icon(icon_path)
@@ -3397,7 +3752,7 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
 
         central = QWidget()
-        central.setStyleSheet(f"background: {C.BG};")
+        central.setStyleSheet("background: transparent;")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -3571,14 +3926,16 @@ class MainWindow(QMainWindow):
 
         # Stack: 0 = animated HUD, 1 = live camera, 2 = video
         self._hud_cam_stack = QStackedWidget()
+        self._hud_cam_stack.setStyleSheet("background: transparent;")
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
 
         self._center_split = QSplitter(Qt.Orientation.Vertical)
         self._center_split.setStyleSheet(f"""
+            QSplitter {{ background: transparent; }}
             QSplitter::handle {{
-                background: {C.BORDER};
+                background: {_glass_rgba(C.BORDER, 140)};
                 height: 4px;
             }}
             QSplitter::handle:hover {{
@@ -3639,7 +3996,19 @@ class MainWindow(QMainWindow):
         self._sec_sig.connect(self._apply_security_badge)
         self._scan_mode_sig.connect(self._apply_scan_mode)
         self._sec_lock_sig.connect(self._apply_security_lock_banner)
+        self._widget_mode_sig.connect(self._set_widget_mode)
+        self._dev_mode_sig.connect(self._apply_dev_mode)
+        self._dev_mode_active = False
+        self._pre_dev_accent: str | None = None
         self._cam_stop = threading.Event()
+
+        # Floating transparent desktop orb widget (auto-shown on Windows work / minimize)
+        self._widget_dismissed = False
+        self._orb_widget = OrbWidget(label="P.A.I.")
+        self._orb_widget.restore_requested.connect(self._exit_widget_mode)
+        self._orb_widget.mute_requested.connect(self._toggle_mute)
+        self._orb_widget.interrupt_requested.connect(self._do_interrupt)
+        self._orb_widget.hide_requested.connect(self._dismiss_orb_widget)
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
         self._cam_preview = _CameraPreview(self.centralWidget())
@@ -4277,9 +4646,13 @@ class MainWindow(QMainWindow):
 
 
     def _build_header(self) -> QWidget:
-        w = QWidget()
+        w = _DragHeader(self)
+        w.setObjectName("PaiHeader")
         w.setFixedHeight(54)
-        w.setStyleSheet(f"background: {C.DARK}; border-bottom: 1px solid {C.BORDER_B};")
+        w.setStyleSheet(
+            f"QWidget#PaiHeader {{ background: {_glass_rgba(C.DARK, 54)}; "
+            f"border-bottom: 1px solid {_glass_rgba(C.BORDER_B, 175)}; }}"
+        )
         lay = QHBoxLayout(w)
         lay.setContentsMargins(16, 0, 16, 0)
 
@@ -4325,12 +4698,30 @@ class MainWindow(QMainWindow):
         self._ctrl_btn.clicked.connect(self._toggle_controls)
         lay.addSpacing(4)
         lay.addWidget(self._ctrl_btn)
+        self._dev_btn = QPushButton("DEV")
+        self._dev_btn.setFixedSize(36, 26)
+        self._dev_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._dev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._dev_btn.setCheckable(True)
+        self._dev_btn.setToolTip("Toggle PAI ∂ 2.0 Developer Mode (Creator only)")
+        self._dev_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent; color: {C.TEXT_DIM};
+                border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 2px;
+            }}
+            QPushButton:hover {{ color: #ff3b52; border-color: #ff1e3a; }}
+            QPushButton:checked {{ color: #ff1e3a; border-color: #ff1e3a; background: rgba(64, 6, 14, 130); }}
+        """)
+        self._dev_btn.clicked.connect(self._on_dev_btn_clicked)
+        lay.addSpacing(4)
+        lay.addWidget(self._dev_btn)
         lay.addStretch()
 
         mid = QVBoxLayout(); mid.setSpacing(1)
         _disp = self._assistant_name.upper()
         _header_title = "PROSENJIT" if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT") else _disp
         self._title_lbl = QLabel(_header_title)
+        self._title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._title_lbl.setFont(QFont("Courier New", 17, QFont.Weight.Bold))
         self._title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
@@ -4339,25 +4730,73 @@ class MainWindow(QMainWindow):
                      if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT")
                      else "Personal AI Assistant")
         self._sub_lbl = QLabel(_sub_text)
+        self._sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._sub_lbl.setFont(QFont("Courier New", 7))
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
         mid.addWidget(self._sub_lbl)
+        self._dev_beacon = QLabel("[ Dev mode activated ]")
+        self._dev_beacon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._dev_beacon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._dev_beacon.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._dev_beacon.setStyleSheet("color: #ff2a44; background: transparent; letter-spacing: 1px;")
+        self._dev_beacon.hide()
+        mid.addWidget(self._dev_beacon)
         lay.addLayout(mid)
         lay.addStretch()
 
         right_col = QVBoxLayout(); right_col.setSpacing(2)
         self._clock_lbl = QLabel("00:00:00")
+        self._clock_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._clock_lbl.setFont(QFont("Courier New", 14, QFont.Weight.Bold))
         self._clock_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
+        self._date_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._date_lbl.setFont(QFont("Courier New", 7))
         self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
         lay.addLayout(right_col)
+
+        # Frameless window controls + one-click floating orb widget switch
+        lay.addSpacing(12)
+        _win_btn_qss = f"""
+            QPushButton {{
+                background: transparent; color: {C.TEXT_MED};
+                border: 1px solid transparent; border-radius: 3px;
+                font-size: 11px; padding: 0;
+            }}
+            QPushButton:hover {{
+                color: {C.WHITE}; background: {_glass_rgba(C.PRI_GHO, 180)};
+                border-color: {C.BORDER_B};
+            }}
+        """
+        _close_qss = f"""
+            QPushButton {{
+                background: transparent; color: {C.TEXT_MED};
+                border: 1px solid transparent; border-radius: 3px;
+                font-size: 11px; padding: 0;
+            }}
+            QPushButton:hover {{
+                color: #ffffff; background: rgba(220, 42, 72, 195);
+                border-color: rgba(255, 90, 120, 210);
+            }}
+        """
+        for glyph, tip, qss, slot in (
+            ("❐", "Switch to floating orb widget", _win_btn_qss, lambda: self._set_widget_mode(True, "")),
+            ("—", "Minimize (shows orb widget)", _win_btn_qss, self.showMinimized),
+            ("□", "Maximize / Restore", _win_btn_qss, lambda: self.showNormal() if self.isMaximized() else self.showMaximized()),
+            ("✕", "Close P.A.I.", _close_qss, self.close),
+        ):
+            b = QPushButton(glyph)
+            b.setFixedSize(24, 24)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(tip)
+            b.setStyleSheet(qss)
+            b.clicked.connect(slot)
+            lay.addWidget(b)
         return w
 
     def _tick_clock(self):
@@ -4366,8 +4805,12 @@ class MainWindow(QMainWindow):
 
     def _build_left_panel(self) -> QWidget:
         w = QWidget()
+        w.setObjectName("PaiLeftPanel")
         w.setFixedWidth(_LEFT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-right: 1px solid {C.BORDER};")
+        w.setStyleSheet(
+            f"QWidget#PaiLeftPanel {{ background: {_glass_rgba(C.DARK, 46)}; "
+            f"border-right: 1px solid {_glass_rgba(C.BORDER, 165)}; }}"
+        )
         lay = QVBoxLayout(w)
         lay.setContentsMargins(8, 10, 8, 10)
         lay.setSpacing(6)
@@ -4392,8 +4835,10 @@ class MainWindow(QMainWindow):
         lay.addSpacing(4)
 
         info_panel = QWidget()
+        info_panel.setObjectName("PaiInfoPanel")
         info_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 4px;"
+            f"QWidget#PaiInfoPanel {{ background: {_glass_rgba(C.PANEL2, 62)}; "
+            f"border: 1px solid {_glass_rgba(C.BORDER, 165)}; border-radius: 4px; }}"
         )
         ip_lay = QVBoxLayout(info_panel)
         ip_lay.setContentsMargins(6, 5, 6, 5)
@@ -4424,8 +4869,8 @@ class MainWindow(QMainWindow):
         ai_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         ai_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ai_lbl.setStyleSheet(
-            f"color: {C.GREEN}; background: {C.PANEL2};"
-            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+            f"color: {C.GREEN}; background: {_glass_rgba(C.PANEL2, 62)};"
+            f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
         )
         lay.addWidget(ai_lbl)
 
@@ -4433,26 +4878,30 @@ class MainWindow(QMainWindow):
         self._sec_badge.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         self._sec_badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self._sec_badge.setStyleSheet(
-            f"color: {C.TEXT_DIM}; background: {C.PANEL2};"
-            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+            f"color: {C.TEXT_DIM}; background: {_glass_rgba(C.PANEL2, 62)};"
+            f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
         )
         self._sec_badge.clicked.connect(self._open_security_panel)
         lay.addWidget(self._sec_badge)
 
-        knot_lbl = QLabel("SYS KNOT\n4.0.3-V")
-        knot_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        knot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        knot_lbl.setStyleSheet(
-            f"color: {C.TEXT_DIM}; background: {C.PANEL2};"
-            f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+        self._knot_lbl = QLabel("SYS KNOT\n4.0.3-V")
+        self._knot_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._knot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._knot_lbl.setStyleSheet(
+            f"color: {C.TEXT_DIM}; background: {_glass_rgba(C.PANEL2, 62)};"
+            f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
         )
-        lay.addWidget(knot_lbl)
+        lay.addWidget(self._knot_lbl)
 
         return w
     def _build_right_panel(self) -> QWidget:
         w = QWidget()
+        w.setObjectName("PaiRightPanel")
         w.setFixedWidth(_RIGHT_W)
-        w.setStyleSheet(f"background: {C.DARK}; border-left: 1px solid {C.BORDER};")
+        w.setStyleSheet(
+            f"QWidget#PaiRightPanel {{ background: {_glass_rgba(C.DARK, 46)}; "
+            f"border-left: 1px solid {_glass_rgba(C.BORDER, 165)}; }}"
+        )
         lay = QVBoxLayout(w)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
@@ -4495,14 +4944,14 @@ class MainWindow(QMainWindow):
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._interrupt_btn.setStyleSheet(f"""
             QPushButton {{
-                background: #140008; color: {C.MUTED_C};
+                background: rgba(20, 0, 8, 86); color: {C.MUTED_C};
                 border: 1px solid {C.MUTED_C}; border-radius: 3px;
             }}
             QPushButton:hover {{
-                background: #200010; border: 1px solid #ff6688;
+                background: rgba(36, 0, 16, 130); border: 1px solid #ff6688;
             }}
             QPushButton:pressed {{
-                background: #300018;
+                background: rgba(48, 0, 24, 160);
             }}
         """)
         self._interrupt_btn.clicked.connect(self._do_interrupt)
@@ -4764,7 +5213,7 @@ class MainWindow(QMainWindow):
         self._input.setFixedHeight(30)
         self._input.setStyleSheet(f"""
             QLineEdit {{
-                background: #000d14; color: {C.WHITE};
+                background: rgba(0, 13, 20, 72); color: {C.WHITE};
                 border: 1px solid {C.BORDER}; border-radius: 3px; padding: 3px 7px;
             }}
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
@@ -4778,10 +5227,10 @@ class MainWindow(QMainWindow):
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setStyleSheet(f"""
             QPushButton {{
-                background: {C.PANEL}; color: {C.PRI};
+                background: {_glass_rgba(C.PANEL, 64)}; color: {C.PRI};
                 border: 1px solid {C.PRI_DIM}; border-radius: 3px;
             }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; border: 1px solid {C.PRI}; }}
+            QPushButton:hover {{ background: {_glass_rgba(C.PRI_GHO, 150)}; border: 1px solid {C.PRI}; }}
         """)
         send.clicked.connect(self._send)
         row.addWidget(send)
@@ -4796,8 +5245,8 @@ class MainWindow(QMainWindow):
         w.setObjectName("ContentPanel")
         w.setStyleSheet(f"""
             QWidget#ContentPanel {{
-                background: {C.PANEL};
-                border-top: 1px solid {C.BORDER_B};
+                background: {_glass_rgba(C.PANEL, 52)};
+                border-top: 1px solid {_glass_rgba(C.BORDER_B, 175)};
             }}
         """)
         w.hide()
@@ -4856,7 +5305,7 @@ class MainWindow(QMainWindow):
         )
         self._content_display.setStyleSheet(f"""
             QTextEdit {{
-                background: {C.DARK};
+                background: {_glass_rgba(C.DARK, 56)};
                 color: {C.TEXT};
                 border: 1px solid {C.BORDER};
                 border-radius: 3px;
@@ -4864,7 +5313,7 @@ class MainWindow(QMainWindow):
                 selection-background-color: {C.PRI_GHO};
             }}
             QScrollBar:vertical {{
-                background: {C.BG}; width: 6px; border: none;
+                background: transparent; width: 6px; border: none;
             }}
             QScrollBar::handle:vertical {{
                 background: {C.BORDER_B}; border-radius: 3px; min-height: 16px;
@@ -5252,8 +5701,12 @@ class MainWindow(QMainWindow):
 
     def _build_footer(self) -> QWidget:
         w = QWidget()
+        w.setObjectName("PaiFooter")
         w.setFixedHeight(22)
-        w.setStyleSheet(f"background: {C.DARK}; border-top: 1px solid {C.BORDER};")
+        w.setStyleSheet(
+            f"QWidget#PaiFooter {{ background: {_glass_rgba(C.DARK, 52)}; "
+            f"border-top: 1px solid {_glass_rgba(C.BORDER, 165)}; }}"
+        )
         lay = QHBoxLayout(w); lay.setContentsMargins(14, 0, 14, 0)
 
         def _fl(txt, color=C.TEXT_MED):
@@ -5846,7 +6299,7 @@ class MainWindow(QMainWindow):
         self._sec_badge.setText(text)
         self._sec_badge.setToolTip(tooltip)
         self._sec_badge.setStyleSheet(
-            f"color: {col}; background: {C.PANEL2};"
+            f"color: {col}; background: {_glass_rgba(C.PANEL2, 62)};"
             f"border: 1px solid {col}; border-radius: 3px; padding: 4px;"
         )
 
@@ -5948,6 +6401,9 @@ class MainWindow(QMainWindow):
             return
         self._muted = muted
         self.hud.muted = muted
+        if getattr(self, "_orb_widget", None) is not None:
+            self._orb_widget.muted = muted
+            self._orb_widget.update()
         self._style_mute_btn()
         if muted:
             self._apply_state("MUTED")
@@ -5961,7 +6417,7 @@ class MainWindow(QMainWindow):
             self._mute_btn.setText("🔇  MICROPHONE MUTED")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #140006; color: {C.MUTED_C};
+                    background: rgba(20, 0, 6, 86); color: {C.MUTED_C};
                     border: 1px solid {C.MUTED_C}; border-radius: 3px;
                 }}
             """)
@@ -5969,10 +6425,10 @@ class MainWindow(QMainWindow):
             self._mute_btn.setText("🎙  MICROPHONE ACTIVE")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: #00140a; color: {C.GREEN};
+                    background: rgba(0, 20, 10, 86); color: {C.GREEN};
                     border: 1px solid {C.GREEN}; border-radius: 3px;
                 }}
-                QPushButton:hover {{ background: #001f10; }}
+                QPushButton:hover {{ background: rgba(0, 31, 16, 128); }}
             """)
 
     def _send(self):
@@ -5983,9 +6439,128 @@ class MainWindow(QMainWindow):
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
+    def _on_dev_btn_clicked(self):
+        want = not self._dev_mode_active
+        # Route through command handler when wired so Creator security gates apply.
+        if self.on_text_command:
+            phrase = "Prosenjit enable developer mode" if want else "Prosenjit disable developer mode"
+            threading.Thread(target=self.on_text_command, args=(phrase,), daemon=True).start()
+            self._dev_btn.setChecked(self._dev_mode_active)
+        else:
+            self._apply_dev_mode(want, "")
+
+    def _apply_dev_mode(self, enabled: bool, workspace: str = "") -> None:
+        enabled = bool(enabled)
+        if enabled == self._dev_mode_active:
+            return
+        old = current_palette()
+        if enabled:
+            self._pre_dev_accent = C.PRI
+            apply_ui_accent("#ff1e3a")
+            retheme_all_widgets(old, current_palette())
+            self._dev_mode_active = True
+            self.hud.dev_mode = True
+            if getattr(self, "_orb_widget", None) is not None:
+                self._orb_widget.dev_mode = True
+                self._orb_widget.update()
+            ws_tag = f"  ·  {Path(workspace).name}" if workspace else ""
+            self._dev_beacon.setText(f"[ Dev mode activated ]{ws_tag}")
+            self._dev_beacon.show()
+            self._knot_lbl.setText("SYS KNOT\n∇")
+            self._knot_lbl.setStyleSheet(
+                "color: #ff2a44; background: rgba(54, 6, 14, 110);"
+                "border: 1px solid #ff1e3a; border-radius: 3px; padding: 4px;"
+            )
+            self._dev_btn.setChecked(True)
+        else:
+            restore = self._pre_dev_accent or DEFAULT_UI_COLOR
+            self._pre_dev_accent = None
+            apply_ui_accent(restore)
+            retheme_all_widgets(old, current_palette())
+            self._dev_mode_active = False
+            self.hud.dev_mode = False
+            if getattr(self, "_orb_widget", None) is not None:
+                self._orb_widget.dev_mode = False
+                self._orb_widget.update()
+            self._dev_beacon.hide()
+            self._knot_lbl.setText("SYS KNOT\n4.0.3-V")
+            self._knot_lbl.setStyleSheet(
+                f"color: {C.TEXT_DIM}; background: {_glass_rgba(C.PANEL2, 62)};"
+                f"border: 1px solid {_glass_rgba(C.BORDER_A, 175)}; border-radius: 3px; padding: 4px;"
+            )
+            self._dev_btn.setChecked(False)
+        self.hud.update()
+
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
+        ow = getattr(self, "_orb_widget", None)
+        if ow is not None:
+            ow.state = state
+            ow.speaking = (state == "SPEAKING")
+            if state == "SPEAKING" or state in ("LISTENING", "SLEEPING"):
+                ow.set_task("")
+            ow.update()
+
+    def _set_widget_mode(self, enter: bool, task_label: str = "") -> None:
+        ow = getattr(self, "_orb_widget", None)
+        if ow is None:
+            return
+        if enter:
+            self._widget_dismissed = False
+            ow.state = self.hud.state
+            ow.speaking = self.hud.speaking
+            ow.muted = self._muted
+            ow.set_task(task_label)
+            if not ow.isVisible():
+                ow._place_default()
+                ow.show()
+                ow.raise_()
+            if not self.isMinimized():
+                self.showMinimized()
+        else:
+            self._exit_widget_mode()
+
+    def _exit_widget_mode(self) -> None:
+        ow = getattr(self, "_orb_widget", None)
+        if ow is not None and ow.isVisible():
+            ow.hide()
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _dismiss_orb_widget(self) -> None:
+        self._widget_dismissed = True
+        ow = getattr(self, "_orb_widget", None)
+        if ow is not None:
+            ow.hide()
+
+    def changeEvent(self, event):
+        if event.type() == event.Type.WindowStateChange:
+            ow = getattr(self, "_orb_widget", None)
+            if ow is not None:
+                if self.isMinimized():
+                    if not self._widget_dismissed and not ow.isVisible():
+                        ow.state = self.hud.state
+                        ow.speaking = self.hud.speaking
+                        ow.muted = self._muted
+                        ow._place_default()
+                        ow.show()
+                        ow.raise_()
+                elif ow.isVisible():
+                    self._widget_dismissed = False
+                    ow.hide()
+        super().changeEvent(event)
+
+    def closeEvent(self, event):
+        ow = getattr(self, "_orb_widget", None)
+        if ow is not None:
+            try:
+                ow.close()
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     def _check_config(self) -> bool:
         if not API_FILE.exists(): return False
@@ -6216,6 +6791,9 @@ class PaiUI:
         GIL, so no signal/lock is needed for this cosmetic value."""
         try:
             self._win.hud.set_audio_level(level)
+            ow = getattr(self._win, "_orb_widget", None)
+            if ow is not None:
+                ow.set_audio_level(level)
         except Exception:
             pass
 
@@ -6257,6 +6835,22 @@ class PaiUI:
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
+
+    def enter_widget_mode(self, task_label: str = "") -> None:
+        """Thread-safe: minimize main HUD and float the transparent orb widget on top."""
+        self._win._widget_mode_sig.emit(True, str(task_label or "")[:24])
+
+    def exit_widget_mode(self) -> None:
+        """Thread-safe: hide the floating orb widget and restore the full HUD."""
+        self._win._widget_mode_sig.emit(False, "")
+
+    @property
+    def dev_mode_active(self) -> bool:
+        return bool(getattr(self._win, "_dev_mode_active", False))
+
+    def set_dev_mode(self, enabled: bool, workspace: str = "") -> None:
+        """Thread-safe: toggle Cybernetic Crimson PAI ∂ 2.0 Dev Mode HUD."""
+        self._win._dev_mode_sig.emit(bool(enabled), str(workspace or ""))
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)

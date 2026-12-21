@@ -120,6 +120,14 @@ The upcoming generation release, **PAI ∂ 2.0**, introduces major system expans
   - Hardened cryptographic protection for local confidential repositories, preventing unauthorized automated read/write operations outside project roots.
 - **Offline Code LLM Fallback:** Hybrid local-model routing for offline code comprehension and local diff generation when internet access is unavailable.
 
+#### Implemented in Active Build (`Dev Mode` v1 — `core/dev_mode.py`, `actions/dev_mode.py`)
+
+- **Live Trigger Phrases & Toggle:** Voice or text commands **`"Prosenjit enable developer mode"`** / **`"Prosenjit disable developer mode"`** (or the header **`DEV`** button) toggle Dev Mode behind Creator security verification (`dev_mode` in `CREATOR_ONLY_TOOLS`).
+- **Cybernetic Crimson HUD Transformation:** Shifts the entire HUD (orb, floating `OrbWidget`, wireframe avatar, translucent glass panels, and borders) to Crimson Red (`#ff1e3a`), displays the **`[ Dev mode activated ]`** header beacon with the active workspace name, and upgrades the bottom-left badge to **`SYS KNOT ∇`**. Deactivating restores the previous accent theme and `SYS KNOT 4.0.3-V`.
+- **Workspace AST Indexer & Linter:** Pure-stdlib Python `ast` symbol indexing (classes, functions, line counts, file extensions, syntax errors, and Git branch/status snapshot) plus AST syntax linting inside the active workspace root.
+- **Sandboxed Terminal & `Sys Knot ∇` Guard:** Path-escape checks (`is_path_within_root`), Python traceback location extraction, and destructive-command gating routed through the UI confirmation banner (`core/confirm.py`).
+- **Offline Local Code LLM Hook:** Checks `http://127.0.0.1:11434` (Ollama) locally without sending source code off-device; falls back cleanly with setup guidance when no local Ollama server/model is installed.
+
 ---
 
 ## 🏛️ System Architecture & Workflow
@@ -342,6 +350,67 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
 - **Local Credentials & Memory:** Personal memories (`memory/long_term.json`) and API keys (`config/api_keys.json`) are stored solely on your hard drive and ignored by Git.
 - **Encrypted Local Pairing:** The companion mobile dashboard uses on-device self-signed TLS certificates (`config/certs/`), securing traffic across your local Wi-Fi.
 - **Human-in-the-Loop Safeguards:** Destructive OS commands (system shutdown, reboot, network disconnection) cannot be triggered autonomously by the language model; they mandate an interactive human click on the HUD confirmation banner.
+
+---
+
+## 🆕 Recent Updates (Biometrics, Wake Engine & HUD)
+
+> Additions below document recent capabilities added to the active build without changing prior documentation above.
+
+### 🛡️ 3D Face Recognition & Passive Voice Biometrics (`core/biometrics.py`, `core/security.py`)
+
+- **3D Face Recognition with Depth/Liveness Verification:** Uses MediaPipe `FaceLandmarker` (478 3D landmarks) to extract and align 3D facial embeddings (`Face3DSession`, `extract_3d_face_embedding`, `match_3d_face`) with live HUD camera scan overlays (`draw_3d_scan_overlay`).
+- **Passive (Text-Independent) Creator Voice Biometrics:** Continuously verifies the Creator's voiceprint from natural conversation (`PassiveVoiceMonitor`, MFCC / spectral / prosodic embeddings via `extract_voice_embedding` & `match_creator_voice`) without requiring a special enrollment passphrase during normal chat.
+- **Dual-Tier Security Policy (`SecurityManager`):**
+  - **Normal User** *(3D Face only)*: Permitted lower-priority tasks (`web_search`, `weather_report`, `get_location`, `video_player`, `youtube_video`, `flight_finder`, `reminder`, `system_status`, `security_status`, `open_app`, `screen_process`, `close_camera`, `recall_memory`).
+  - **Creator** *(3D Face + Passive Voice)*: Full system privileges including `file_controller`, `file_processor`, `computer_settings`, `computer_control`, `desktop_control`, `browser_control`, `send_message`, `dev_agent`, `code_helper`, `game_updater`, `manage_monitor`, `save_memory`, `undo`, and `shutdown_pai` (unknown tools and third-party plugins default to Creator-only).
+- **Local-Only Biometric Persistence:** Enrolled face and voice profiles are stored strictly on disk under `config/biometrics/profiles.json` (git-ignored) and managed inside **`⚙ SETUP → 🛡 SECURITY`** (enroll/rescan 3D face, enroll Creator voice, delete normal users, or clear Creator biometrics).
+- **Startup Camera Verification:** When profiles are enrolled, PAI opens the camera on launch to verify Creator vs Normal User before starting the live session.
+
+### 🎙️ Role-Based Local Wake Engine — Phrase + Hand Claps (`core/wake_word.py`)
+
+- **Dual Role Wake Triggers** *(100% local & offline on Windows via `System.Speech`, phrase and claps accepted in either order within an 8 s pairing window)*:
+  - **Creator:** `"Hey PAI wake up"` + **2 hand claps** (re-verifies Creator 3D face when waking from Normal / `voice_mismatch` mode).
+  - **Normal User:** `"Hey Prosenjit"` + **3 hand claps** (switches cleanly into Normal User mode).
+- **Laptop-Mic Robustness & Noise Handling:**
+  - Constrained phrase-only SAPI grammars (`creator` and `normal`, with competing `DictationGrammar` removed so room noise no longer hijacks wake phrases).
+  - Local preprocessing pipeline (`_clean_speech_for_sapi`): DC removal, `120–4800 Hz` `scipy` bandpass filter, spectral subtraction from the quietest frames, silence/clap tail trimming, peak normalization, and clean boundary padding.
+  - Asymmetric noise-floor tracking so steady fan noise does not push speech thresholds above normal voice levels.
+  - Impulse-envelope hand-clap detection tuned for far-field peaks, room reverb, and high-frequency rolloff, while rejecting low-frequency thumps and sustained speech.
+  - Offloaded asynchronous SAPI decoding (`WakeWordASR` thread) with a 256-chunk mic queue so clap timing never stalls while speech is decoded.
+  - Unverified impulse candidates no longer mute speech syllables, and stdout `[Wake]` diagnostics report utterance duration, RMS, grammar, text, and confidence without cluttering the Activity Log.
+- **Cleaner Session Logging & Reconnect Continuity (`main.py`):**
+  - The startup wake instruction banner (`SYS: PAI online — sleeping...`) displays **once** per launch after verification rather than repeating on every reconnect.
+  - Context-preserving reconnects (such as passive Creator voice verification) preserve the active awake state instead of forcing PAI back to sleep mid-conversation.
+
+### 💠 UI Updates — 3D Gyroscopic Reactor Orb, Transparent HUD & Floating Desktop Widget (`core/reactor_orb.py`, `ui.py`)
+
+| **3D Gyroscopic Sleep Cycle (Animated)** | **State-Reactive Orb Palette** |
+| :---: | :---: |
+| ![PAI 3D Gyroscopic Reactor Orb](image/PAI_Orb_3D.gif) | ![PAI Reactor Orb States](image/PAI_Orb_States.png) |
+| Continuous 16 s depth-sorted 3D transformation while `SLEEPING` (front → activation → coaxial separation → gyroscopic rotation → energy flow → convergence). | Smoothly converges front-facing when awake and follows live HUD theme & state colors (`SLEEPING`, `LISTENING`, `THINKING`, `SPEAKING`, `MUTED`). |
+
+![PAI Floating Transparent Orb Widget](image/PAI_Orb_Widget.png)
+*Floating always-on-top transparent `OrbWidget` preview over dark app, gradient wallpaper, sleep 3D, and light app backdrops.*
+
+- **3D Gyroscopic P.A.I. Reactor Orb (`core/reactor_orb.py`):**
+  - Pure software `QPainter` + `numpy` renderer (no GPU or OpenGL required) available alongside the holographic face via **`⚙ → HUD: REACTOR CORE`**.
+  - Concentric front-facing layout featuring a custom vector kinetic **`P.A.I.`** wordmark (zero font-fallback risk), hairline center reticle, paired glowing energy rings, radial comb ticks, asymmetric segmented technical arcs, calibrated outer dial (144 fine white micro-ticks + 16 major accent ticks), outer dotted micro-segment ring, sweeping accent arc with traveling node, curved **`PAI // CORE 01`** micro-text, four diagonal `//` double-bar brackets, and halo motes.
+  - **Sleep-Only 3D Transformation:** The full 16-second perspective-projected 3D gyroscopic cycle (front assembled → central activation → coaxial ring separation along a glowing diagonal energy axis → gyroscopic rotation & orbital energy flow → convergence → front reconstruction) plays while **`SLEEPING`**. Waking into `LISTENING`, `THINKING`, `PROCESSING`, `SPEAKING`, or `muted` smoothly converges the orb back to the exact front-facing assembled pose.
+  - **Dynamic HUD Theme & State Colors:** Automatically tints the orb, glow halos, status label, and waveform bars to match the active state (`C.PRI` / HueWheel accent when `SLEEPING` or `READY`, emerald green for `LISTENING`, gold/amber for `THINKING`/`PROCESSING`, orange for `SPEAKING`, dimmed rose-red when `MUTED`).
+- **Clear / Transparent Glass HUD (`ui.py`):**
+  - Frameless `MainWindow` with per-pixel `WA_TranslucentBackground` transparency, fully transparent orb canvas (`alpha = 0` void), translucent glass side/header/footer/content panels, scoped `objectName` borders, draggable header bar (mouse & touch), double-click maximize, and compact header controls (`❐` Widget, `—` Minimize, `□` Maximize/Restore, `✕` Close).
+- **Floating Always-On-Top Desktop `OrbWidget` (`ui.py`, `main.py`):**
+  - Transparent mini orb (`220 × 248 px`) with a high-contrast status/task pill and an invisible `1/255` alpha hit-test disc + touch events so clicking, touching, or dragging anywhere on the orb works on Windows layered windows.
+  - Automatically floats on top when PAI operates Windows/desktop tools (`open_app`, `browser_control`, `computer_control`, `computer_settings`, `desktop`, `code_helper`, `dev_agent`, `file_controller`, `youtube_video`, `game_updater`, `send_message`, and `screen_process` screen scans) or when the main window is minimized.
+  - Double-click (or hover the top-right `⤢` button) to restore the full HUD; right-click for `Open P.A.I. HUD`, `Mute/Unmute Mic`, `Interrupt`, or `Hide Widget`.
+
+### 🔌 New Plugin & Module Additions
+
+- **`plugins/gods_eye_view.py` (`plugins/GODS_EYE_VIEW.md`):** Auto-discovered plugin to launch, check status, and stop the optional local God's Eye View viewer (`vendor/gods-eye-view/`, git-ignored).
+- **`core/reactor_orb.py`:** Dedicated 3D gyroscopic reactor orb renderer module.
+- **`core/biometrics.py`:** 3D MediaPipe FaceLandmarker + passive MFCC/spectral voice biometric engines.
+- **`core/security.py`:** Dual-tier Creator / Normal User session policy and tool access manager.
 
 ---
 

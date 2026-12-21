@@ -50,6 +50,7 @@ CREATOR_ONLY_TOOLS: frozenset[str] = frozenset({
     "save_memory",
     "undo",
     "shutdown_pai",
+    "dev_mode",
 })
 
 
