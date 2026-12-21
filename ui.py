@@ -6441,9 +6441,14 @@ class MainWindow(QMainWindow):
 
     def _on_dev_btn_clicked(self):
         want = not self._dev_mode_active
-        # Route through command handler when wired so Creator security gates apply.
+        # Route through command handler when wired so role-specific custody phrases apply.
         if self.on_text_command:
-            phrase = "Prosenjit enable developer mode" if want else "Prosenjit disable developer mode"
+            if want:
+                badge = self._sec_badge.text().upper()
+                phrase = ("initialized dev mode code 10"
+                          if "CREATOR" in badge else "activate dev mode")
+            else:
+                phrase = "disable dev mode"
             threading.Thread(target=self.on_text_command, args=(phrase,), daemon=True).start()
             self._dev_btn.setChecked(self._dev_mode_active)
         else:

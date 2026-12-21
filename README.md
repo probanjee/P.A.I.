@@ -123,6 +123,10 @@ The upcoming generation release, **PAI ∂ 2.0**, introduces major system expans
 #### Implemented in Active Build (`Dev Mode` v1 — `core/dev_mode.py`, `actions/dev_mode.py`)
 
 - **Live Trigger Phrases & Toggle:** Voice or text commands **`"Prosenjit enable developer mode"`** / **`"Prosenjit disable developer mode"`** (or the header **`DEV`** button) toggle Dev Mode behind Creator security verification (`dev_mode` in `CREATOR_ONLY_TOOLS`).
+- **Role-Specific Dev Mode & Creator Voice-Fallback Commands:**
+  - **Normal User:** **`"activate dev mode"`** (switches HUD to Dev Mode; `CREATOR_ONLY_TOOLS` remain locked).
+  - **Creator Custody:** **`"initialized dev mode code 10"`** *(standard `"activate dev mode"` is rejected in Creator custody)*.
+  - **Creator Voice-Fallback Override** *(if voice is unrecognized after Creator 3D face verification)*: **`"creator in code initialized activate PAI code green"`** restores full Creator custody without bypassing 3D face verification.
 - **Cybernetic Crimson HUD Transformation:** Shifts the entire HUD (orb, floating `OrbWidget`, wireframe avatar, translucent glass panels, and borders) to Crimson Red (`#ff1e3a`), displays the **`[ Dev mode activated ]`** header beacon with the active workspace name, and upgrades the bottom-left badge to **`SYS KNOT ∇`**. Deactivating restores the previous accent theme and `SYS KNOT 4.0.3-V`.
 - **Workspace AST Indexer & Linter:** Pure-stdlib Python `ast` symbol indexing (classes, functions, line counts, file extensions, syntax errors, and Git branch/status snapshot) plus AST syntax linting inside the active workspace root.
 - **Sandboxed Terminal & `Sys Knot ∇` Guard:** Path-escape checks (`is_path_within_root`), Python traceback location extraction, and destructive-command gating routed through the UI confirmation banner (`core/confirm.py`).

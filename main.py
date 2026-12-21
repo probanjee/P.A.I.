@@ -1489,29 +1489,91 @@ class PaiLive:
         return url, key, f"{url}/auto-login?key={key}", manual
 
     def _maybe_handle_dev_mode_phrase(self, text: str) -> bool:
-        """Intercept 'Prosenjit enable/disable developer mode' (Creator-only)."""
-        want: bool | None = None
-        if _dev_mode.is_dev_mode_enable_phrase(text):
-            want = True
-        elif _dev_mode.is_dev_mode_disable_phrase(text):
-            want = False
-        if want is None:
-            return False
+        """Enforce role-specific Dev Mode phrases and Creator 'code green' fallback.
 
-        allowed, deny_reason = self._security.is_tool_allowed("dev_mode")
-        if not allowed:
-            self.ui.write_log(f"SYS: 🔒 Developer Mode blocked ({self._security.mode}): {deny_reason}")
+        * Creator voice fallback : "creator in code initialized activate PAI code green"
+          (only valid after Creator 3D face verification when voice is unrecognized).
+        * Creator Dev Mode       : "initialized dev mode code 10" (Creator custody only).
+        * Normal User Dev Mode   : "activate dev mode" / "enable dev mode" (Normal Users only;
+          rejected in Creator custody so Creator must use code 10).
+        """
+        # 1. Creator voice-fallback override ("code green")
+        if _dev_mode.is_creator_code_green_phrase(text):
+            new_mode, changed = self._security.apply_creator_code_override()
+            if new_mode == "creator":
+                try:
+                    self._voice_monitor.reset()
+                except Exception:
+                    pass
+                self._sync_security_ui()
+                self.ui.write_log(
+                    "SYS: Creator 'code green' override accepted — full Creator custody restored."
+                )
+                if changed and self.session:
+                    self.request_reconnect(keep_context=True, reason="creator code green override")
+            else:
+                self.ui.write_log(
+                    "SYS: 🔒 Code green override denied — Creator 3D face must be verified first."
+                )
             return True
 
-        action = "enable" if want else "disable"
-        if self._action_registry.has("dev_mode"):
-            try:
-                self._action_registry.run("dev_mode", {"action": action}, {"player": self.ui})
-            except Exception as e:
-                self.ui.write_log(f"ERR: Dev Mode failed — {e}")
-        else:
-            self.ui.set_dev_mode(want, str(_dev_mode.default_workspace_root()) if want else "")
-        return True
+        mode = self._security.mode
+
+        # 2. Creator-only Dev Mode phrase ("initialized dev mode code 10")
+        if _dev_mode.is_creator_dev_mode_phrase(text):
+            if mode == "voice_mismatch":
+                self.ui.write_log(
+                    "SYS: 🔒 Creator voice not recognized — use "
+                    "'creator in code initialized activate PAI code green' first."
+                )
+                return True
+            if mode not in ("creator", "creator_pending_voice", "unconfigured"):
+                self.ui.write_log(
+                    "SYS: 🔒 'initialized dev mode code 10' is restricted to Creator custody."
+                )
+                return True
+            if self._action_registry.has("dev_mode"):
+                try:
+                    self._action_registry.run("dev_mode", {"action": "enable"}, {"player": self.ui})
+                except Exception as e:
+                    self.ui.write_log(f"ERR: Dev Mode failed — {e}")
+            else:
+                self.ui.set_dev_mode(True, str(_dev_mode.default_workspace_root()))
+            return True
+
+        # 3. Normal-User-only Dev Mode phrase ("activate dev mode" / "enable dev mode")
+        if _dev_mode.is_dev_mode_enable_phrase(text):
+            if mode in ("creator", "creator_pending_voice", "voice_mismatch"):
+                self.ui.write_log(
+                    "SYS: Creator custody active — 'activate dev mode' is for Normal Users only. "
+                    "Use 'initialized dev mode code 10'."
+                )
+                return True
+            if mode == "locked":
+                self.ui.write_log(
+                    "SYS: 🔒 Dev Mode blocked while locked — complete 3D face scan first."
+                )
+                return True
+            ws = _dev_mode.default_workspace_root()
+            self.ui.set_dev_mode(True, str(ws))
+            self.ui.write_log(
+                f"SYS: [ Dev mode activated ] (Normal User mode — Creator-only tools remain locked)."
+            )
+            return True
+
+        # 4. Disable phrase works for either role when Dev Mode is active
+        if _dev_mode.is_dev_mode_disable_phrase(text):
+            if self._action_registry.has("dev_mode") and mode in ("creator", "creator_pending_voice", "unconfigured"):
+                try:
+                    self._action_registry.run("dev_mode", {"action": "disable"}, {"player": self.ui})
+                except Exception as e:
+                    self.ui.write_log(f"ERR: Dev Mode failed — {e}")
+            else:
+                self.ui.set_dev_mode(False, "")
+                self.ui.write_log("SYS: Developer Mode deactivated — restored standard HUD.")
+            return True
+
+        return False
 
     def _on_text_command(self, text: str):
         if self._maybe_handle_dev_mode_phrase(text):

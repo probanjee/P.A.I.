@@ -54,18 +54,44 @@ _ENABLE_RE = re.compile(
     r"\b(?:prosenjit|pai|pi)?\s*(?:enable|activate|enter|start|turn\s+on)\s+(?:dev(?:eloper)?)\s+mode\b",
     re.IGNORECASE,
 )
+_CREATOR_ENABLE_RE = re.compile(
+    r"\binitiali[sz]e[d]?\s+(?:dev(?:eloper)?)\s+mode\s+code\s+(?:10|ten)\b",
+    re.IGNORECASE,
+)
+_CREATOR_CODE_GREEN_RE = re.compile(
+    r"\bcreator\s+in\s+code\s+initiali[sz]e[d]?\s+activate\s+(?:pai|pi|pie|p\s*a\s*i)\s+code\s+green\b",
+    re.IGNORECASE,
+)
 _DISABLE_RE = re.compile(
     r"\b(?:prosenjit|pai|pi)?\s*(?:disable|deactivate|exit|leave|stop|turn\s+off)\s+(?:dev(?:eloper)?)\s+mode\b",
     re.IGNORECASE,
 )
 
 
+def _norm_phrase(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())).strip()
+
+
+def is_creator_code_green_phrase(text: str) -> bool:
+    """Emergency Creator voice-fallback override (requires verified Creator 3D face)."""
+    return bool(_CREATOR_CODE_GREEN_RE.search(_norm_phrase(text)))
+
+
+def is_creator_dev_mode_phrase(text: str) -> bool:
+    """Creator-only Dev Mode activation phrase: 'initialized dev mode code 10'."""
+    return bool(_CREATOR_ENABLE_RE.search(_norm_phrase(text)))
+
+
 def is_dev_mode_enable_phrase(text: str) -> bool:
-    return bool(_ENABLE_RE.search(re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())))
+    """Normal-User-only Dev Mode phrase ('activate dev mode', etc.)."""
+    norm = _norm_phrase(text)
+    if _CREATOR_ENABLE_RE.search(norm):
+        return False
+    return bool(_ENABLE_RE.search(norm))
 
 
 def is_dev_mode_disable_phrase(text: str) -> bool:
-    return bool(_DISABLE_RE.search(re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())))
+    return bool(_DISABLE_RE.search(_norm_phrase(text)))
 
 
 def default_workspace_root() -> Path:

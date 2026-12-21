@@ -189,6 +189,25 @@ class SecurityManager:
 
             return self.mode, False
 
+    def apply_creator_code_override(self) -> tuple[str, bool]:
+        """Accept Creator 'code green' voice-fallback override.
+
+        Only succeeds when the Creator's 3D face is already verified in this
+        session (``creator_pending_voice``, ``voice_mismatch``, or ``creator``),
+        so unverified strangers or Normal Users cannot bypass 3D face custody.
+        Returns (new_mode, state_changed).
+        """
+        with self._lock:
+            if not (self.face_verified and self.face_role == "creator"):
+                return self.mode, False
+            if self.mode not in ("creator_pending_voice", "voice_mismatch", "creator"):
+                return self.mode, False
+            prev = self.mode
+            self.voice_verified = True
+            self.voice_mismatch = False
+            self.mode = "creator"
+            return self.mode, (self.mode != prev)
+
     def apply_wake_tier(self, wake_role: str) -> tuple[str, bool]:
         """Apply privilege transition when woken by Creator or Normal User trigger.
 
