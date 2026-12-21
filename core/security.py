@@ -212,7 +212,7 @@ class SecurityManager:
     def apply_wake_tier(self, wake_role: str) -> tuple[str, bool]:
         """Apply privilege transition when woken by Creator or Normal User trigger.
 
-        If a Normal User wakes PAI via 'Hey Prosenjit' + 3 claps while a Creator
+        If a Normal User wakes PAI via 'Hey Prosenjit' while a Creator
         session was sleeping, safely drop active session privileges to 'normal'
         so Normal Users never inherit Creator access.
         Returns (new_mode, state_changed).

@@ -742,60 +742,6 @@ class HudCanvas(QWidget):
             return qcol(C.PRI), qcol(C.GREEN)
         return qcol(C.PRI), qcol(C.PRI_DIM)
 
-    def _paint_stark_visor(self, p: QPainter, W: float, H: float,
-                           cx: float, cy: float, r: float) -> None:
-        """Minimal Stark optical connector lines linking docked widgets toward the core.
-
-        No extra rings, compass arcs, ticks, crosshairs, or sweep beams are drawn
-        over or around the arc reactor so its original silhouette stays untouched.
-        """
-        pri = qcol(C.PRI)
-        gold = QColor("#ffb347")
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        win = self.window()
-        widgets = getattr(win, "_holo_widgets", ()) if win is not None else ()
-        for hw in widgets[:4]:  # SYS.01, ENV.02, LOG.03, IO.04
-            try:
-                if not hw.isVisible() or getattr(hw, "_popped_out", False):
-                    continue
-                g = hw.geometry()
-                tl = self.mapFrom(win.centralWidget(), g.topLeft())
-                br = self.mapFrom(win.centralWidget(), g.bottomRight())
-                w_cx = (tl.x() + br.x()) * 0.5
-                ax = br.x() if w_cx < cx else tl.x()
-                ay = tl.y() + min((br.y() - tl.y()) * 0.42, 72.0)
-
-                ang = math.atan2(ay - cy, ax - cx)
-                stop_r = r * 1.18
-                # Only draw the tether if there is clear space outside the reactor
-                if math.hypot(ax - cx, ay - cy) <= stop_r + 24.0:
-                    continue
-                rx = cx + math.cos(ang) * stop_r
-                ry = cy + math.sin(ang) * stop_r
-
-                elbow_x = ax + (24.0 if w_cx < cx else -24.0)
-                path = QPainterPath(QPointF(ax, ay))
-                path.lineTo(QPointF(elbow_x, ay))
-                path.lineTo(QPointF(rx, ry))
-
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 28), 2.6))
-                p.drawPath(path)
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 95), 0.85))
-                p.drawPath(path)
-
-                p.setBrush(gold)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(QPointF(ax, ay), 2.2, 2.2)
-                p.setBrush(pri)
-                p.drawEllipse(QPointF(rx, ry), 2.0, 2.0)
-            except Exception:
-                continue
-
-        p.restore()
-
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
         """Draw the reactor at (cx, cy) with outer radius r, using the whole
@@ -958,13 +904,6 @@ class HudCanvas(QWidget):
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
-        # ── Minimal Stark tether lines linking docked widgets toward core ──
-        _band_t_v = 8.0
-        _band_h_v = max(60.0, (cy + fw * 0.40) - 10.0 - _band_t_v)
-        _visor_cy = _band_t_v + _band_h_v * 0.515
-        _visor_r = min(W * 0.320, _band_h_v * 0.340)
-        self._paint_stark_visor(p, W, H, cx, _visor_cy, _visor_r)
-
         if not _use_orb:
             # grid dots — blitted from a cached layer; rebuilt only when the size
             # or the theme's ghost colour changes (so live re-theming still works).
@@ -976,11 +915,11 @@ class HudCanvas(QWidget):
 
         # ── holographic head ────────────────────────────────────────────────
         # Leave room for the state text and waveform below the graphic.
-        _sy_status = cy + fw * 0.40
+        _sy_status = cy + fw * 0.36
         if self._avatar is not None and self.hud_style == "face":
             _band_t = 12.0
             _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r_head = min(fw * 0.355, _band_h / (self._avatar.SPAN + 0.08))
+            _r_head = min(fw * 0.235, (_band_h / (self._avatar.SPAN + 0.08)) * 0.72)
             _head_cy = _band_t + (_band_h - self._avatar.SPAN * _r_head) / 2.0 + _r_head
 
             if self.muted:
@@ -1002,9 +941,8 @@ class HudCanvas(QWidget):
         elif _use_orb:
             _band_t = 8.0
             _band_h = max(60.0, _sy_status - 10.0 - _band_t)
-            # Sized with margin so the expanded 3D diagonal axis, rear dial
-            # brackets and outer dotted halo stay inside the canvas.
-            _r = min(W * 0.320, _band_h * 0.340)
+            # Match the compact reactor size shown in the reference screenshot (no extra overlays).
+            _r = min(W * 0.215, _band_h * 0.235)
             if self.muted:
                 _orb_pri = _orb_acc = qcol(C.MUTED_C)
             elif self.dev_mode:
@@ -1022,13 +960,13 @@ class HudCanvas(QWidget):
             else:
                 _orb_pri = qcol(C.PRI)
                 _orb_acc = None
-            self._orb.paint(p, cx, _band_t + _band_h * 0.515, _r, W, H,
+            self._orb.paint(p, cx, _band_t + _band_h * 0.50, _r, W, H,
                             primary=_orb_pri, accent=_orb_acc, transparent=True)
 
         else:
             _band_t = 12.0
             _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r = min(W * 0.46, _band_h / 2.0)
+            _r = min(W * 0.30, _band_h * 0.34)
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
         # State text belongs to the full HUD.
@@ -5019,7 +4957,7 @@ class MainWindow(QMainWindow):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(8)
 
-        ver = QLabel(f"MARK // {APP_VERSION}")
+        ver = QLabel(APP_VERSION)
         ver.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
         ver.setStyleSheet("color: #ffb347; background: transparent; letter-spacing: 1px;")
         ll.addWidget(ver)
@@ -5061,9 +4999,9 @@ class MainWindow(QMainWindow):
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; letter-spacing: 5px;")
         mid.addWidget(self._title_lbl)
 
-        _sub_text = ("STARK PROTOCOL  //  PRACTICAL ASSISTANT INSIDE"
+        _sub_text = ("Practical Assistant Inside"
                      if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT")
-                     else "PERSONAL AI INTERFACE")
+                     else "Personal AI Assistant")
         self._sub_lbl = QLabel(_sub_text)
         self._sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -6041,7 +5979,6 @@ class MainWindow(QMainWindow):
             l.setStyleSheet(f"color: {color}; background: transparent;")
             return l
 
-        lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
         lay.addStretch()
         lay.addWidget(_fl("By Probanjee", C.PRI_DIM))
         return w
@@ -6246,8 +6183,8 @@ class MainWindow(QMainWindow):
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
         self._wake_btn.setEnabled(True)
         self._wake_btn.setToolTip(
-            "Role-based wake triggers: Creator 'Hey PAI wake up' + 2 hand claps | "
-            "Normal User 'Hey Prosenjit' + 3 hand claps."
+            "Role-based wake triggers: Creator 'Hey PAI' | "
+            "Normal User 'Hey Prosenjit'."
         )
         if not st["ready"]:
             self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")

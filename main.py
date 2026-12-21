@@ -761,13 +761,12 @@ class PaiLive:
 
     def _on_wake_detected(self) -> None:
         """Legacy 0-arg callback fallback."""
-        self._on_wake_event({"role": "creator", "phrase": "Hey PAI wake up", "claps": 2})
+        self._on_wake_event({"role": "creator", "phrase": "Hey PAI"})
 
     def _on_wake_event(self, event: dict) -> None:
-        """Handle role-specific phrase + hand-clap wake events from WakeWordThread."""
+        """Handle role-specific voice-only wake events from WakeWordThread."""
         role = str(event.get("role") or "creator").lower()
-        claps = int(event.get("claps") or (2 if role == "creator" else 3))
-        phrase = str(event.get("phrase") or ("Hey PAI wake up" if role == "creator" else "Hey Prosenjit"))
+        phrase = str(event.get("phrase") or ("Hey PAI" if role == "creator" else "Hey Prosenjit"))
         audio = event.get("audio")
 
         if self._security.is_locked():
@@ -779,15 +778,15 @@ class PaiLive:
             if changed:
                 self._sync_security_ui()
                 self.ui.write_log(
-                    "SYS: Switched to Normal User mode via wake ('Hey Prosenjit' + 3 claps)."
+                    "SYS: Switched to Normal User mode via wake ('Hey Prosenjit')."
                 )
             greeting = (
-                "[WAKE EVENT] A Normal User just woke you by saying 'Hey Prosenjit' with 3 claps. "
+                "[WAKE EVENT] A Normal User just woke you by saying 'Hey Prosenjit'. "
                 "Respond aloud immediately with one concise, polite sentence welcoming them in "
                 "Normal User mode and ask how you can help."
             )
             self.wake(
-                reason=f"Normal User wake ('{phrase}' + {claps} claps)",
+                reason=f"Normal User wake ('{phrase}')",
                 greeting_prompt=greeting,
                 reconnect_fresh=bool(changed and self.session),
             )
@@ -804,18 +803,17 @@ class PaiLive:
             def _verify_creator_and_wake():
                 try:
                     self.ui.write_log(
-                        "SYS: Creator wake ('Hey PAI wake up' + 2 claps) — verifying Creator 3D face..."
+                        "SYS: Creator wake ('Hey PAI') — verifying Creator 3D face..."
                     )
                     mode_after = self._scan_face_blocking(timeout_secs=6.0, preserve_on_fail=True)
                     if mode_after not in ("creator", "creator_pending_voice"):
                         self.ui.write_log(
                             "SYS: Creator wake denied — 3D face did not match Creator. "
-                            "Normal users say 'Hey Prosenjit' + 3 claps."
+                            "Normal users say 'Hey Prosenjit'."
                         )
                         return
                     self._finish_creator_wake(
                         phrase=phrase,
-                        claps=claps,
                         audio=audio,
                         reconnect_fresh=(prev_mode != mode_after and self.session is not None),
                     )
@@ -827,7 +825,6 @@ class PaiLive:
 
         self._finish_creator_wake(
             phrase=phrase,
-            claps=claps,
             audio=audio,
             reconnect_fresh=False,
         )
@@ -835,7 +832,6 @@ class PaiLive:
     def _finish_creator_wake(
         self,
         phrase: str,
-        claps: int,
         audio=None,
         reconnect_fresh: bool = False,
     ) -> None:
@@ -845,11 +841,11 @@ class PaiLive:
             except Exception:
                 pass
         greeting = (
-            "[WAKE EVENT] The Creator (Prosun) just woke you by saying 'Hey PAI wake up' with 2 claps. "
+            "[WAKE EVENT] The Creator (Prosun) just woke you by saying 'Hey PAI'. "
             "Respond aloud immediately with one sharp, respectful sentence greeting Prosun / Sir."
         )
         self.wake(
-            reason=f"Creator wake ('{phrase}' + {claps} claps)",
+            reason=f"Creator wake ('{phrase}')",
             greeting_prompt=greeting,
             reconnect_fresh=reconnect_fresh,
         )
@@ -1628,8 +1624,7 @@ class PaiLive:
         # "Hey PAI" or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
             self.ui.write_log(
-                "SYS: I'm asleep — Creator: 'Hey PAI wake up' + 2 claps | "
-                "Normal: 'Hey Prosenjit' + 3 claps (or tap WAKE NOW)."
+                "SYS: I'm asleep — say 'Hey PAI' (Creator) or 'Hey Prosenjit' (Normal)."
             )
             return
         asyncio.run_coroutine_threadsafe(
@@ -3080,7 +3075,7 @@ class PaiLive:
                                 self._wake_banner_shown = True
                                 self.ui.write_log(
                                     "SYS: PAI online — sleeping. "
-                                    "Creator: 'Hey PAI wake up' + 2 claps | Normal: 'Hey Prosenjit' + 3 claps."
+                                    "Creator: 'Hey PAI' | Normal: 'Hey Prosenjit'."
                                 )
                     else:
                         self._awake = True
