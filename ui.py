@@ -744,78 +744,16 @@ class HudCanvas(QWidget):
 
     def _paint_stark_visor(self, p: QPainter, W: float, H: float,
                            cx: float, cy: float, r: float) -> None:
-        """Cinema-grade Iron Man / J.A.R.V.I.S. optical visor field linking core to widgets."""
+        """Minimal Stark optical connector lines linking docked widgets toward the core.
+
+        No extra rings, compass arcs, ticks, crosshairs, or sweep beams are drawn
+        over or around the arc reactor so its original silhouette stays untouched.
+        """
         pri = qcol(C.PRI)
         gold = QColor("#ffb347")
-        t = self._core_phase
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Subtle outer vignette tint keeping the desktop transparent in the center
-        rad_bg = QRadialGradient(cx, cy, max(W, H) * 0.65)
-        rad_bg.setColorAt(0.0, QColor(pri.red(), pri.green(), pri.blue(), 14))
-        rad_bg.setColorAt(0.55, QColor(2, 10, 20, 22))
-        rad_bg.setColorAt(1.0, QColor(0, 4, 10, 72))
-        p.fillRect(QRectF(0, 0, W, H), rad_bg)
-
-        # Concentric optical rangefinder arcs expanding across the visor
-        for mult, alpha, style, width in (
-            (1.18, 52, Qt.PenStyle.SolidLine, 0.9),
-            (1.42, 34, Qt.PenStyle.DashLine, 0.8),
-            (1.72, 22, Qt.PenStyle.SolidLine, 0.7),
-            (2.08, 16, Qt.PenStyle.DotLine, 0.8),
-        ):
-            rr = r * mult
-            if rr < max(W, H):
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), alpha), width, style))
-                p.drawEllipse(QPointF(cx, cy), rr, rr)
-
-        # Slowly counter-rotating segmented visor compass arcs
-        ring_r = r * 1.32
-        arc_rect = QRectF(cx - ring_r, cy - ring_r, ring_r * 2, ring_r * 2)
-        p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 92), 1.4))
-        deg0 = (t * 8.0) % 360.0
-        for k in range(4):
-            p.drawArc(arc_rect, int((deg0 + k * 90.0) * 16), int(34 * 16))
-
-        ring_r2 = r * 1.56
-        arc_rect2 = QRectF(cx - ring_r2, cy - ring_r2, ring_r2 * 2, ring_r2 * 2)
-        p.setPen(QPen(QColor(gold.red(), gold.green(), gold.blue(), 68), 1.0))
-        deg1 = (-t * 5.0) % 360.0
-        for k in range(6):
-            p.drawArc(arc_rect2, int((deg1 + k * 60.0) * 16), int(18 * 16))
-
-        # Compass degree ticks along the visor ring
-        tick_r0 = r * 1.24
-        for deg in range(0, 360, 10):
-            ang = math.radians(deg)
-            major = (deg % 30 == 0)
-            tick_r1 = tick_r0 + (8.0 if major else 4.0)
-            p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 80 if major else 38),
-                          1.1 if major else 0.7))
-            p.drawLine(
-                QPointF(cx + math.cos(ang) * tick_r0, cy + math.sin(ang) * tick_r0),
-                QPointF(cx + math.cos(ang) * tick_r1, cy + math.sin(ang) * tick_r1),
-            )
-
-        # Horizontal optical axis crosshair hairlines stretching toward margins
-        gap = r * 1.38
-        p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 38), 0.7))
-        p.drawLine(QPointF(18, cy), QPointF(max(18, cx - gap), cy))
-        p.drawLine(QPointF(min(W - 18, cx + gap), cy), QPointF(W - 18, cy))
-        p.drawLine(QPointF(cx, 12), QPointF(cx, max(12, cy - r * 1.28)))
-
-        # Subtle vertical elevation pitch ladder near mid-margins
-        for side in (-1, 1):
-            lx = cx + side * min(W * 0.25, r * 1.72)
-            for off in range(-90, 95, 30):
-                yy = cy + off
-                tw = 10.0 if off == 0 else 5.0
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 55 if off == 0 else 28), 0.8))
-                p.drawLine(QPointF(lx, yy), QPointF(lx + side * tw, yy))
-
-        # Dynamic optical leader tether lines linking visible docked widgets -> core!
         win = self.window()
         widgets = getattr(win, "_holo_widgets", ()) if win is not None else ()
         for hw in widgets[:4]:  # SYS.01, ENV.02, LOG.03, IO.04
@@ -826,42 +764,35 @@ class HudCanvas(QWidget):
                 tl = self.mapFrom(win.centralWidget(), g.topLeft())
                 br = self.mapFrom(win.centralWidget(), g.bottomRight())
                 w_cx = (tl.x() + br.x()) * 0.5
-                w_cy = (tl.y() + br.y()) * 0.5
                 ax = br.x() if w_cx < cx else tl.x()
                 ay = tl.y() + min((br.y() - tl.y()) * 0.42, 72.0)
 
                 ang = math.atan2(ay - cy, ax - cx)
-                rx = cx + math.cos(ang) * (r * 1.22)
-                ry = cy + math.sin(ang) * (r * 1.22)
+                stop_r = r * 1.18
+                # Only draw the tether if there is clear space outside the reactor
+                if math.hypot(ax - cx, ay - cy) <= stop_r + 24.0:
+                    continue
+                rx = cx + math.cos(ang) * stop_r
+                ry = cy + math.sin(ang) * stop_r
 
-                elbow_x = ax + (28.0 if w_cx < cx else -28.0)
-                elbow_y = ay
+                elbow_x = ax + (24.0 if w_cx < cx else -24.0)
                 path = QPainterPath(QPointF(ax, ay))
-                path.lineTo(QPointF(elbow_x, elbow_y))
+                path.lineTo(QPointF(elbow_x, ay))
                 path.lineTo(QPointF(rx, ry))
 
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 34), 3.0))
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 28), 2.6))
                 p.drawPath(path)
-                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 115), 0.9))
+                p.setPen(QPen(QColor(pri.red(), pri.green(), pri.blue(), 95), 0.85))
                 p.drawPath(path)
 
-                # Glowing anchor nodes at widget edge & reactor rangefinder ring
                 p.setBrush(gold)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(QPointF(ax, ay), 2.5, 2.5)
+                p.drawEllipse(QPointF(ax, ay), 2.2, 2.2)
                 p.setBrush(pri)
-                p.drawEllipse(QPointF(rx, ry), 2.5, 2.5)
+                p.drawEllipse(QPointF(rx, ry), 2.0, 2.0)
             except Exception:
                 continue
-
-        # Subtle sweeping optical scan beam (very faint)
-        sweep_x = ((t * 42.0) % (W + 240.0)) - 120.0
-        beam = QLinearGradient(sweep_x - 70.0, 0, sweep_x + 70.0, 0)
-        beam.setColorAt(0.0, QColor(pri.red(), pri.green(), pri.blue(), 0))
-        beam.setColorAt(0.5, QColor(pri.red(), pri.green(), pri.blue(), 12))
-        beam.setColorAt(1.0, QColor(pri.red(), pri.green(), pri.blue(), 0))
-        p.fillRect(QRectF(0, 0, W, H), beam)
 
         p.restore()
 
@@ -1027,7 +958,7 @@ class HudCanvas(QWidget):
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
-        # ── Unified Stark Optical Visor Field (unites core + floating widgets) ──
+        # ── Minimal Stark tether lines linking docked widgets toward core ──
         _band_t_v = 8.0
         _band_h_v = max(60.0, (cy + fw * 0.40) - 10.0 - _band_t_v)
         _visor_cy = _band_t_v + _band_h_v * 0.515
@@ -4305,8 +4236,8 @@ class MainWindow(QMainWindow):
             origin_tip="Audio controls — click to expand Mute & Interrupt",
             sat_a=("mic", "Mute", self._toggle_mute),
             sat_b=("stop", "Interrupt", self._do_interrupt),
-            angles_deg=(-134.0, -56.0),
-            radius=70.0,
+            angles_deg=(-128.0, -42.0),
+            radius=76.0,
             palette_fn=_pal_fn,
             parent=cw,
         )
@@ -4319,8 +4250,8 @@ class MainWindow(QMainWindow):
             origin_tip="HUD mode — click to switch Animated Face / Reactor Core",
             sat_a=("face", "Face HUD", lambda: self._set_hud_style("face")),
             sat_b=("core", "Reactor", lambda: self._set_hud_style("core")),
-            angles_deg=(-124.0, -46.0),
-            radius=70.0,
+            angles_deg=(-138.0, -52.0),
+            radius=76.0,
             palette_fn=_pal_fn,
             parent=cw,
         )
@@ -4545,11 +4476,17 @@ class MainWindow(QMainWindow):
 
             if hasattr(self, "_hud_radial"):
                 rw, rh = self._hud_radial.width(), self._hud_radial.height()
-                self._hud_radial.move(cb_x - rw // 2 - 58, cb_y + 20 - rh // 2)
+                if force or not getattr(self._hud_radial, "_user_moved", False):
+                    self._hud_radial.move(cb_x - rw // 2 - 58, cb_y + 20 - rh // 2)
+                else:
+                    self._hud_radial._clamp_move(self._hud_radial.pos())
                 self._hud_radial.raise_()
             if hasattr(self, "_audio_radial"):
                 rw, rh = self._audio_radial.width(), self._audio_radial.height()
-                self._audio_radial.move(cb_x + cw_bar - rw // 2 + 58, cb_y + 20 - rh // 2)
+                if force or not getattr(self._audio_radial, "_user_moved", False):
+                    self._audio_radial.move(cb_x + cw_bar - rw // 2 + 58, cb_y + 20 - rh // 2)
+                else:
+                    self._audio_radial._clamp_move(self._audio_radial.pos())
                 self._audio_radial.raise_()
 
     def _toggle_holo_widget(self, w: QWidget) -> None:
@@ -5065,7 +5002,7 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         w = _DragHeader(self)
         w.setObjectName("PaiHeader")
-        w.setFixedHeight(58)
+        w.setFixedHeight(64)
         w.setStyleSheet(
             f"QWidget#PaiHeader {{ background: {_glass_rgba(C.DARK, 130)}; "
             f"border-bottom: 1px solid {_glass_rgba(C.BORDER_B, 165)}; }}"
@@ -5113,7 +5050,8 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
 
         mid = QVBoxLayout()
-        mid.setSpacing(0)
+        mid.setContentsMargins(0, 5, 0, 4)
+        mid.setSpacing(1)
         _disp = self._assistant_name.upper()
         _header_title = "PROSENJIT" if _disp in ("PAI", "P.A.I", "PROSENJIT", "PAI/ PROSENJIT") else _disp
         self._title_lbl = QLabel(_header_title)
@@ -5155,30 +5093,6 @@ class MainWindow(QMainWindow):
         _wing_r.setFixedHeight(1)
         _wing_r.setStyleSheet(f"background: {_glass_rgba(C.PRI, 95)};")
         rl.addWidget(_wing_r, 1)
-
-        _pill_qss = f"""
-            QPushButton {{
-                background: rgba(3, 18, 30, 155); color: {C.TEXT};
-                border: none; border-bottom: 2px solid {_glass_rgba(C.PRI, 185)};
-                font-family: "Bahnschrift"; font-size: 7pt; font-weight: bold;
-                padding: 2px 7px; letter-spacing: 1px;
-            }}
-            QPushButton:hover {{ color: #ffb347; border-bottom: 2px solid #ffb347; }}
-        """
-        for _lbl, _tip, _attr in (
-            ("MON", "Toggle Telemetry widget", "_sys_mon_widget"),
-            ("GEO", "Toggle Clock / Calendar / 3D Globe widget", "_world_clock_widget"),
-            ("LOG", "Toggle Stream Log widget", "_log_widget"),
-            ("IO", "Toggle File Uplink widget", "_file_widget"),
-            ("3D", "Open 3D Holographic Image Studio", "_holo_studio"),
-        ):
-            _pb = QPushButton(_lbl)
-            _pb.setFixedHeight(22)
-            _pb.setCursor(Qt.CursorShape.PointingHandCursor)
-            _pb.setToolTip(_tip)
-            _pb.setStyleSheet(_pill_qss)
-            _pb.clicked.connect(lambda _c=False, a=_attr: self._toggle_holo_widget(getattr(self, a, None)))
-            rl.addWidget(_pb)
 
         rl.addSpacing(8)
         _win_btn_qss = f"""
@@ -5622,7 +5536,7 @@ class MainWindow(QMainWindow):
         row.addWidget(prompt_lbl)
 
         self._input = QLineEdit()
-        self._input.setPlaceholderText("ISSUING DIRECTIVE  //  TYPE COMMAND OR QUESTION")
+        self._input.setPlaceholderText("TYPE DIRECTIVE OR QUESTION…")
         self._input.setFont(QFont("Bahnschrift", 9))
         self._input.setFixedHeight(28)
         self._input.setStyleSheet(f"""
@@ -7003,9 +6917,21 @@ class PaiUI:
     def __init__(self, face_path: str, size=None):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        from startup_splash import StartupSplash
+
+        splash_path = BASE_DIR / "image" / "PAI_Startup.gif"
+        self._splash = StartupSplash(splash_path) if splash_path.is_file() else None
+        if self._splash:
+            self._splash.show()
+            self._app.processEvents()
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
-        self._win.show()
+        if self._splash:
+            self._splash.about_to_finish.connect(self._win.show)
+            self._splash.finished.connect(lambda: setattr(self, "_splash", None))
+            self._splash.start()
+        else:
+            self._win.show()
 
     @property
     def muted(self) -> bool:

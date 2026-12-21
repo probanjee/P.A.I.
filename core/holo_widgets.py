@@ -543,7 +543,8 @@ class HoloSysMonitorWidget(HoloFloatWidget):
 
     def __init__(self, bars: list[QWidget], info_panel: QWidget,
                  palette_fn=None, parent=None):
-        super().__init__("TELEMETRY", palette_fn=palette_fn, parent=parent, code_tag="SYS.01")
+        super().__init__("TELEMETRY", palette_fn=palette_fn, parent=parent,
+                         closable=False, code_tag="SYS.01")
         self.setFixedWidth(262)
         bl = self.body_layout()
 
@@ -584,7 +585,8 @@ class HoloActivityLogWidget(HoloFloatWidget):
     """Stark streaming telemetry log console (LOG.03 // STREAM)."""
 
     def __init__(self, log_widget: QWidget, palette_fn=None, parent=None):
-        super().__init__("STREAM", palette_fn=palette_fn, parent=parent, resizable=True, code_tag="LOG.03")
+        super().__init__("STREAM", palette_fn=palette_fn, parent=parent,
+                         closable=False, resizable=True, code_tag="LOG.03")
         self._min_resize = QSize(230, 150)
         log_widget.setStyleSheet(
             "QTextEdit { background: transparent; border: none; color: #c8f0ff; }"
@@ -597,7 +599,8 @@ class HoloFileDropWidget(HoloFloatWidget):
     """Stark uplink file drop pad (IO.04 // UPLINK)."""
 
     def __init__(self, drop_zone: QWidget, hint_lbl: QWidget, palette_fn=None, parent=None):
-        super().__init__("UPLINK", palette_fn=palette_fn, parent=parent, code_tag="IO.04")
+        super().__init__("UPLINK", palette_fn=palette_fn, parent=parent,
+                         closable=False, code_tag="IO.04")
         self.setFixedWidth(292)
         self.body_layout().addWidget(drop_zone)
         self.body_layout().addWidget(hint_lbl)
@@ -769,7 +772,8 @@ class HoloWorldClockWidget(HoloFloatWidget):
     _env_sig = pyqtSignal(dict)
 
     def __init__(self, palette_fn=None, parent=None):
-        super().__init__("GEO-ORBIT", palette_fn=palette_fn, parent=parent, code_tag="ENV.02")
+        super().__init__("GEO-ORBIT", palette_fn=palette_fn, parent=parent,
+                         closable=False, code_tag="ENV.02")
         self._cal_year = datetime.now().year
         self._cal_month = datetime.now().month
         self._env_sig.connect(self._on_env_update)
@@ -1008,6 +1012,10 @@ class HoloRadialButton(QWidget):
         self._open = False
         self._hover_idx = -1
         self._spin = 0.0
+        self._press_global: QPoint | None = None
+        self._press_pos: QPoint | None = None
+        self._dragged = False
+        self._user_moved = False
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
@@ -1074,6 +1082,17 @@ class HoloRadialButton(QWidget):
         return -1
 
     def mouseMoveEvent(self, e) -> None:
+        if self._press_global is not None and self._press_pos is not None:
+            delta = e.globalPosition().toPoint() - self._press_global
+            if not self._dragged and (abs(delta.x()) >= 6 or abs(delta.y()) >= 6):
+                self._dragged = True
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._dragged:
+                target = self._press_pos + delta
+                self._clamp_move(target)
+                self._user_moved = True
+                e.accept()
+                return
         hit = self._hit_test(e.position())
         if hit != self._hover_idx:
             self._hover_idx = hit
@@ -1085,11 +1104,27 @@ class HoloRadialButton(QWidget):
             self.update()
         super().mouseMoveEvent(e)
 
+    def _clamp_move(self, pos: QPoint) -> None:
+        par = self.parentWidget()
+        if par is None:
+            self.move(pos)
+            return
+        # Clamp by the 50px origin disc center so you can tuck it right near edges
+        cx_off = self.width() // 2
+        cy_off = self.height() // 2
+        r_pad = 30
+        nx = max(r_pad - cx_off, min(par.width() - r_pad - cx_off, pos.x()))
+        ny = max(64 + r_pad - cy_off, min(par.height() - r_pad - cy_off, pos.y()))
+        self.move(nx, ny)
+
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
             hit = self._hit_test(e.position())
             if hit == 0:
-                self.set_open(not self._open)
+                self._press_global = e.globalPosition().toPoint()
+                self._press_pos = self.pos()
+                self._dragged = False
+                self.raise_()
                 e.accept()
                 return
             if hit in (1, 2):
@@ -1102,6 +1137,19 @@ class HoloRadialButton(QWidget):
             e.ignore()
             return
         super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self._press_global is not None:
+            was_drag = self._dragged
+            self._press_global = None
+            self._press_pos = None
+            self._dragged = False
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            if not was_drag:
+                self.set_open(not self._open)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
     def paintEvent(self, _e) -> None:
         p = self._pal_fn()
