@@ -14,11 +14,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 from PyQt6.QtCore import (
     QEasingCurve,
+    QLineF,
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
     QSize,
     QSizeF,
@@ -421,46 +424,76 @@ class StarkArcGauge(QWidget):
         self._target_pct = 0.0
         self._value_txt = "--"
         self.setFixedSize(size, size)
+        self._bg_cache: QPixmap | None = None
+        self._bg_key: tuple | None = None
 
         self._tmr = QTimer(self)
+        self._tmr.setInterval(33)
         self._tmr.timeout.connect(self._smooth)
-        self._tmr.start(40)
 
     def set_value(self, pct: float, text: str) -> None:
         self._target_pct = max(0.0, min(100.0, float(pct)))
         self._value_txt = str(text)
-        self.update()
+        if abs(self._target_pct - self._pct) > 0.25:
+            if not self._tmr.isActive():
+                self._tmr.start()
+        else:
+            self._pct = self._target_pct
+        if self.isVisible():
+            self.update()
 
     def _smooth(self) -> None:
         diff = self._target_pct - self._pct
         if abs(diff) > 0.25:
-            self._pct += diff * 0.22
+            self._pct += diff * 0.26
             if self.isVisible():
                 self.update()
+        else:
+            self._pct = self._target_pct
+            self._tmr.stop()
+            if self.isVisible():
+                self.update()
+
+    def _get_bg(self, pri_col: str, col: str) -> QPixmap:
+        key = (self.width(), self.height(), pri_col)
+        if self._bg_cache is not None and self._bg_key == key:
+            return self._bg_cache
+        pm = QPixmap(max(1, self.width()), max(1, self.height()))
+        pm.fill(Qt.GlobalColor.transparent)
+        bp = QPainter(pm)
+        bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx, cy = self.width() * 0.5, self.height() * 0.50
+        r = min(self.width(), self.height()) * 0.37
+
+        bp.setPen(QPen(_rgba(pri_col, 55), 1.0))
+        ticks = []
+        for i in range(19):
+            ang = math.radians(135.0 + i * 15.0)
+            r0 = r + 5.0
+            r1 = r + (8.2 if i % 3 == 0 else 6.6)
+            ticks.append(QLineF(cx + math.cos(ang) * r0, cy + math.sin(ang) * r0,
+                                cx + math.cos(ang) * r1, cy + math.sin(ang) * r1))
+        bp.drawLines(ticks)
+
+        arc_rect = QRectF(cx - r, cy - r, r * 2, r * 2)
+        bp.setPen(QPen(_rgba(pri_col, 42), 3.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        bp.drawArc(arc_rect, 225 * 16, -270 * 16)
+        bp.setPen(QPen(_rgba(pri_col, 48), 0.7))
+        bp.drawEllipse(QPointF(cx, cy), r - 5.5, r - 5.5)
+        bp.end()
+        self._bg_cache = pm
+        self._bg_key = key
+        return pm
 
     def paintEvent(self, _e) -> None:
         p = self._pal_fn()
         col = self._accent or p["PRI"]
         pt = QPainter(self)
         pt.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pt.drawPixmap(0, 0, self._get_bg(p["PRI"], col))
         cx, cy = self.width() * 0.5, self.height() * 0.50
         r = min(self.width(), self.height()) * 0.37
-
-        # Outer segmented compass ticks
-        pt.setPen(QPen(_rgba(p["PRI"], 55), 1.0))
-        for i in range(19):
-            ang = math.radians(135.0 + i * 15.0)
-            r0 = r + 5.0
-            r1 = r + (8.2 if i % 3 == 0 else 6.6)
-            pt.drawLine(
-                QPointF(cx + math.cos(ang) * r0, cy + math.sin(ang) * r0),
-                QPointF(cx + math.cos(ang) * r1, cy + math.sin(ang) * r1),
-            )
-
         arc_rect = QRectF(cx - r, cy - r, r * 2, r * 2)
-        # Track background arc (270° span starting at 225°)
-        pt.setPen(QPen(_rgba(p["PRI"], 42), 3.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-        pt.drawArc(arc_rect, 225 * 16, -270 * 16)
 
         # Active glowing sweep arc
         span = int(round(-270.0 * 16.0 * (self._pct / 100.0)))
@@ -469,10 +502,6 @@ class StarkArcGauge(QWidget):
             pt.drawArc(arc_rect, 225 * 16, span)
             pt.setPen(QPen(_rgba(col, 245), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
             pt.drawArc(arc_rect, 225 * 16, span)
-
-        # Inner faint hairline ring
-        pt.setPen(QPen(_rgba(p["PRI"], 48), 0.7))
-        pt.drawEllipse(QPointF(cx, cy), r - 5.5, r - 5.5)
 
         # Centered numeric value
         pt.setPen(QColor(p["WHITE"]))
@@ -653,9 +682,35 @@ class _HoloGlobe3D(QWidget):
         self._lon = 88.36
         self._has_fix = False
         self.setFixedSize(118, 118)
+        self._sphere_cache: QPixmap | None = None
+        self._sphere_key: tuple | None = None
+
+        # Precompute unit-sphere NumPy arrays once (zero per-frame math trig loops)
+        self._dots_xyz = np.array([
+            [math.cos(la) * math.sin(lo), -math.sin(la), math.cos(la) * math.cos(lo)]
+            for lo, la in _GLOBE_DOTS
+        ], dtype=np.float64)
+
+        grat_rings: list[np.ndarray] = []
+        for lat_d in (-60, -30, 0, 30, 60):
+            la = math.radians(lat_d)
+            lons = np.radians(np.arange(-180, 185, 12, dtype=np.float64))
+            grat_rings.append(np.stack([
+                np.cos(la) * np.sin(lons), np.full_like(lons, -math.sin(la)), np.cos(la) * np.cos(lons)
+            ], axis=1))
+        for lon_d in range(-180, 180, 30):
+            lo = math.radians(lon_d)
+            lats = np.radians(np.arange(-80, 85, 10, dtype=np.float64))
+            grat_rings.append(np.stack([
+                np.cos(lats) * math.sin(lo), -np.sin(lats), np.cos(lats) * math.cos(lo)
+            ], axis=1))
+        self._grat_rings = grat_rings
+        self._tilt_c = math.cos(math.radians(21.0))
+        self._tilt_s = math.sin(math.radians(21.0))
+
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._tick)
-        self._tmr.start(42)
+        self._tmr.start(33)
 
     def set_coords(self, lat: float, lon: float) -> None:
         self._lat = float(lat)
@@ -664,8 +719,8 @@ class _HoloGlobe3D(QWidget):
         self.update()
 
     def _tick(self) -> None:
-        self._yaw += 0.025
-        self._sat_ang += 0.06
+        self._yaw += 0.022
+        self._sat_ang += 0.052
         if self.isVisible():
             self.update()
 
@@ -673,57 +728,74 @@ class _HoloGlobe3D(QWidget):
         x0 = math.cos(lat_r) * math.sin(lon_r + self._yaw)
         y0 = -math.sin(lat_r)
         z0 = math.cos(lat_r) * math.cos(lon_r + self._yaw)
-        tilt = math.radians(21.0)
-        y1 = y0 * math.cos(tilt) - z0 * math.sin(tilt)
-        z1 = y0 * math.sin(tilt) + z0 * math.cos(tilt)
+        y1 = y0 * self._tilt_c - z0 * self._tilt_s
+        z1 = y0 * self._tilt_s + z0 * self._tilt_c
         return cx + x0 * R, cy + y1 * R, z1
+
+    def _get_sphere_bg(self, pri_col: str, dark_col: str) -> QPixmap:
+        key = (self.width(), self.height(), pri_col, dark_col)
+        if self._sphere_cache is not None and self._sphere_key == key:
+            return self._sphere_cache
+        pm = QPixmap(max(1, self.width()), max(1, self.height()))
+        pm.fill(Qt.GlobalColor.transparent)
+        bp = QPainter(pm)
+        bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        R = min(cx, cy) - 14.0
+
+        halo = QRadialGradient(cx, cy, R + 12.0)
+        halo.setColorAt(0.70, _rgba(pri_col, 28))
+        halo.setColorAt(0.90, _rgba(pri_col, 54))
+        halo.setColorAt(1.0, _rgba(pri_col, 0))
+        bp.setBrush(halo)
+        bp.setPen(Qt.PenStyle.NoPen)
+        bp.drawEllipse(QPointF(cx, cy), R + 12.0, R + 12.0)
+
+        bp.setBrush(Qt.BrushStyle.NoBrush)
+        bp.setPen(QPen(_rgba(pri_col, 55), 0.7))
+        bp.drawEllipse(QPointF(cx, cy), R + 8.0, R + 8.0)
+
+        core = QRadialGradient(cx - R * 0.25, cy - R * 0.28, R * 1.15)
+        core.setColorAt(0.0, _rgba(pri_col, 42))
+        core.setColorAt(0.65, _rgba(dark_col, 145))
+        core.setColorAt(1.0, _rgba(dark_col, 215))
+        bp.setBrush(core)
+        bp.setPen(QPen(_rgba(pri_col, 190), 1.2))
+        bp.drawEllipse(QPointF(cx, cy), R, R)
+        bp.end()
+        self._sphere_cache = pm
+        self._sphere_key = key
+        return pm
 
     def paintEvent(self, _e) -> None:
         p = self._pal_fn()
         pt = QPainter(self)
         pt.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pt.drawPixmap(0, 0, self._get_sphere_bg(p["PRI"], p["DARK"]))
         cx, cy = self.width() * 0.5, self.height() * 0.5
         R = min(cx, cy) - 14.0
 
-        # Atmosphere halo + subtle outer compass ring
-        halo = QRadialGradient(cx, cy, R + 12.0)
-        halo.setColorAt(0.70, _rgba(p["PRI"], 28))
-        halo.setColorAt(0.90, _rgba(p["PRI"], 54))
-        halo.setColorAt(1.0, _rgba(p["PRI"], 0))
-        pt.setBrush(halo)
-        pt.setPen(Qt.PenStyle.NoPen)
-        pt.drawEllipse(QPointF(cx, cy), R + 12.0, R + 12.0)
+        cyw, syw = math.cos(self._yaw), math.sin(self._yaw)
+        tc, ts = self._tilt_c, self._tilt_s
+        rot = np.array([
+            [cyw, 0.0, syw],
+            [syw * ts, tc, -cyw * ts],
+            [-syw * tc, ts, cyw * tc],
+        ], dtype=np.float64)
 
-        pt.setBrush(Qt.BrushStyle.NoBrush)
-        pt.setPen(QPen(_rgba(p["PRI"], 55), 0.7))
-        pt.drawEllipse(QPointF(cx, cy), R + 8.0, R + 8.0)
-
-        core = QRadialGradient(cx - R * 0.25, cy - R * 0.28, R * 1.15)
-        core.setColorAt(0.0, _rgba(p["PRI"], 42))
-        core.setColorAt(0.65, _rgba(p["DARK"], 145))
-        core.setColorAt(1.0, _rgba(p["DARK"], 215))
-        pt.setBrush(core)
-        pt.setPen(QPen(_rgba(p["PRI"], 190), 1.2))
-        pt.drawEllipse(QPointF(cx, cy), R, R)
-
-        # Graticule
-        pt.setPen(QPen(_rgba(p["PRI"], 36), 0.65))
-        for lat_d in (-60, -30, 0, 30, 60):
-            lat_r = math.radians(lat_d)
-            prev = None
-            for lon_d in range(-180, 185, 12):
-                x, y, z = self._proj(math.radians(lon_d), lat_r, cx, cy, R)
-                if z >= -0.05 and prev is not None:
-                    pt.drawLine(prev, QPointF(x, y))
-                prev = QPointF(x, y) if z >= -0.05 else None
-        for lon_d in range(-180, 180, 30):
-            lon_r = math.radians(lon_d)
-            prev = None
-            for lat_d in range(-80, 85, 10):
-                x, y, z = self._proj(lon_r, math.radians(lat_d), cx, cy, R)
-                if z >= -0.05 and prev is not None:
-                    pt.drawLine(prev, QPointF(x, y))
-                prev = QPointF(x, y) if z >= -0.05 else None
+        # Graticule (batched QLineF drawLines)
+        lines: list[QLineF] = []
+        for ring in self._grat_rings:
+            tr = ring @ rot.T
+            xs = (cx + tr[:, 0] * R).tolist()
+            ys = (cy + tr[:, 1] * R).tolist()
+            zs = tr[:, 2].tolist()
+            for i in range(len(zs) - 1):
+                if zs[i] >= -0.05 and zs[i + 1] >= -0.05:
+                    lines.append(QLineF(xs[i], ys[i], xs[i + 1], ys[i + 1]))
+        if lines:
+            pt.setPen(QPen(_rgba(p["PRI"], 38), 0.65))
+            pt.drawLines(lines)
 
         # Inclined satellite orbital ring + live moving blip
         pt.save()
@@ -740,15 +812,25 @@ class _HoloGlobe3D(QWidget):
         pt.drawEllipse(QPointF(sx, sy), 2.3, 2.3)
         pt.restore()
 
-        # Continent dot matrix
-        for lon_r, lat_r in _GLOBE_DOTS:
-            x, y, z = self._proj(lon_r, lat_r, cx, cy, R)
-            if z > -0.15:
-                alpha = int(42 + 205 * max(0.0, (z + 0.15) / 1.15))
-                rad = 1.05 + 0.65 * max(0.0, z)
-                pt.setBrush(_rgba(p["PRI"], alpha))
-                pt.setPen(Qt.PenStyle.NoPen)
-                pt.drawEllipse(QPointF(x, y), rad, rad)
+        # Continent dot matrix (vectorized + 4-bucket drawPoints)
+        tr_dots = self._dots_xyz @ rot.T
+        mask = tr_dots[:, 2] > -0.15
+        vis = tr_dots[mask]
+        if len(vis) > 0:
+            vxs = (cx + vis[:, 0] * R).tolist()
+            vys = (cy + vis[:, 1] * R).tolist()
+            vzs = vis[:, 2].tolist()
+            buckets: list[list[QPointF]] = [[], [], [], []]
+            for idx, zv in enumerate(vzs):
+                b = min(3, max(0, int(((zv + 0.15) / 1.15) * 4)))
+                buckets[b].append(QPointF(vxs[idx], vys[idx]))
+            for b, bpts in enumerate(buckets):
+                if not bpts:
+                    continue
+                alpha = 65 + b * 60
+                dia = 2.2 + b * 0.35
+                pt.setPen(QPen(_rgba(p["PRI"], alpha), dia, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                pt.drawPoints(QPolygonF(bpts))
 
         # Pulsing live GPS crosshair pin
         px, py, pz = self._proj(math.radians(self._lon), math.radians(self._lat), cx, cy, R)
@@ -1024,18 +1106,31 @@ class HoloRadialButton(QWidget):
         self.setFixedSize(pad * 2, pad * 2)
         self._center = QPointF(self.width() * 0.5, self.height() * 0.5)
 
+        self._node_cache: dict[tuple, QPixmap] = {}
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(330)
+        self._anim.setDuration(300)
         self._anim.valueChanged.connect(self._on_anim_val)
 
         self._spin_tmr = QTimer(self)
         self._spin_tmr.timeout.connect(self._tick_spin)
-        self._spin_tmr.start(48)
+        self._spin_tmr.start(50)
+
+    def _dirty_origin_rect(self) -> QRect:
+        r_box = int(self._origin_size * 0.85) + 12
+        return QRect(
+            int(self._center.x()) - r_box,
+            int(self._center.y()) - r_box,
+            r_box * 2,
+            r_box * 2,
+        )
 
     def _tick_spin(self) -> None:
-        self._spin = (self._spin + 1.8) % 360.0
+        self._spin = (self._spin + 2.0) % 360.0
         if self.isVisible():
-            self.update()
+            if not self._open and self._progress <= 0.005:
+                self.update(self._dirty_origin_rect())
+            else:
+                self.update()
 
     def set_sat_meta(self, idx: int, icon: str | None = None,
                      label: str | None = None, accent: str | None = None) -> None:
@@ -1217,28 +1312,51 @@ class HoloRadialButton(QWidget):
             pt.drawLine(QPointF(x + s * 0.58, y - s * 0.58), QPointF(x - s * 0.58, y + s * 0.58))
         pt.restore()
 
+    def _get_node_sprite(self, r: float, hex_col: str, hovered: bool, a_step: int) -> QPixmap:
+        key = (round(r, 1), hex_col, hovered, a_step)
+        pm = self._node_cache.get(key)
+        if pm is not None:
+            return pm
+        if len(self._node_cache) > 24:
+            self._node_cache.clear()
+        half = int(math.ceil(r * 1.55)) + 2
+        sz = half * 2
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.GlobalColor.transparent)
+        bp = QPainter(pm)
+        bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        c = QPointF(half, half)
+        a_sc = max(0.0, min(1.0, a_step / 10.0))
+
+        glow_a = int((128 if hovered else 64) * a_sc)
+        halo = QRadialGradient(c, r * 1.5)
+        halo.setColorAt(0.55, _rgba(hex_col, glow_a))
+        halo.setColorAt(1.0, _rgba(hex_col, 0))
+        bp.setBrush(halo)
+        bp.setPen(Qt.PenStyle.NoPen)
+        bp.drawEllipse(c, r * 1.5, r * 1.5)
+
+        bg = QRadialGradient(c, r)
+        bg.setColorAt(0.0, _rgba(hex_col, int(58 * a_sc)))
+        bg.setColorAt(0.75, _rgba("#010912", int(222 * a_sc)))
+        bg.setColorAt(1.0, _rgba(hex_col, int(92 * a_sc)))
+        bp.setBrush(bg)
+        bp.setPen(QPen(_rgba(hex_col, int((255 if hovered else 210) * a_sc)), 1.6))
+        bp.drawEllipse(c, r, r)
+        bp.end()
+        self._node_cache[key] = pm
+        return pm
+
     def _draw_reactor_node(
         self, pt: QPainter, c: QPointF, r: float, hex_col: str,
         icon: str, hovered: bool, alpha_scale: float = 1.0,
         caption: str = "", spin_dir: float = 1.0,
     ) -> None:
-        # Outer bloom
-        glow_a = int((128 if hovered else 64) * alpha_scale)
-        halo = QRadialGradient(c, r * 1.5)
-        halo.setColorAt(0.55, _rgba(hex_col, glow_a))
-        halo.setColorAt(1.0, _rgba(hex_col, 0))
-        pt.setBrush(halo)
-        pt.setPen(Qt.PenStyle.NoPen)
-        pt.drawEllipse(c, r * 1.5, r * 1.5)
-
-        # Core dark glass disc
-        bg = QRadialGradient(c, r)
-        bg.setColorAt(0.0, _rgba(hex_col, int(58 * alpha_scale)))
-        bg.setColorAt(0.75, _rgba("#010912", int(222 * alpha_scale)))
-        bg.setColorAt(1.0, _rgba(hex_col, int(92 * alpha_scale)))
-        pt.setBrush(bg)
-        pt.setPen(QPen(_rgba(hex_col, int((255 if hovered else 210) * alpha_scale)), 1.6))
-        pt.drawEllipse(c, r, r)
+        a_step = max(0, min(10, int(round(alpha_scale * 10))))
+        if a_step <= 0:
+            return
+        sprite = self._get_node_sprite(r, hex_col, hovered, a_step)
+        pt.drawPixmap(QPointF(c.x() - sprite.width() * 0.5, c.y() - sprite.height() * 0.5), sprite)
 
         # Counter-rotating segmented Stark arc ring
         seg_rect = QRectF(c.x() - (r + 3.5), c.y() - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2)
@@ -1248,14 +1366,17 @@ class HoloRadialButton(QWidget):
         for k in range(3):
             pt.drawArc(seg_rect, int((base_deg + k * 120.0) * 16), int(72 * 16))
 
-        # 12 precision radial tick marks
+        # 12 precision radial tick marks (batched QLineF drawLines)
+        a_base = math.radians(-base_deg * 0.4)
+        step = math.pi / 6.0
+        r_in, r_out = r - 5.2, r - 2.6
+        ticks = [
+            QLineF(c.x() + math.cos(a_base + t * step) * r_in, c.y() + math.sin(a_base + t * step) * r_in,
+                 c.x() + math.cos(a_base + t * step) * r_out, c.y() + math.sin(a_base + t * step) * r_out)
+            for t in range(12)
+        ]
         pt.setPen(QPen(_rgba("#ffffff", int(120 * alpha_scale)), 0.8))
-        for t in range(12):
-            ang = math.radians(t * 30.0 - base_deg * 0.4)
-            pt.drawLine(
-                QPointF(c.x() + math.cos(ang) * (r - 5.2), c.y() + math.sin(ang) * (r - 5.2)),
-                QPointF(c.x() + math.cos(ang) * (r - 2.6), c.y() + math.sin(ang) * (r - 2.6)),
-            )
+        pt.drawLines(ticks)
 
         self._draw_vector_icon(pt, c, r, icon, _rgba("#f0fbff", int(248 * alpha_scale)))
 
@@ -1453,8 +1574,8 @@ class HoloIdentityCard(QWidget):
         self._dismiss_tmr.timeout.connect(self.dismiss)
 
         self._scan_tmr = QTimer(self)
+        self._scan_tmr.setInterval(35)
         self._scan_tmr.timeout.connect(self._tick_scan)
-        self._scan_tmr.start(45)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(18, 16, 16, 16)
@@ -1552,6 +1673,7 @@ class HoloIdentityCard(QWidget):
         self._fade.setStartValue(0.0)
         self._fade.setEndValue(1.0)
         self._fade.start()
+        self._scan_tmr.start()
         self._dismiss_tmr.start()
 
     @staticmethod
@@ -1569,6 +1691,7 @@ class HoloIdentityCard(QWidget):
 
     def _after_fade(self) -> None:
         if self._hiding:
+            self._scan_tmr.stop()
             self.hide()
 
     def enterEvent(self, e) -> None:

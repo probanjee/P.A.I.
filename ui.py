@@ -717,24 +717,34 @@ class HudCanvas(QWidget):
         else:
             _blinked = False
 
-        # Repaint throttling — advancing the animation state above is cheap at
-        # 60 Hz, but the paint is heavy. Active (speaking, audio, thinking) runs
-        # at ~30 Hz, which is the frame rate animation has used for talking
-        # characters forever and is indistinguishable here; idle drops to ~20 Hz
-        # so a sleeping HUD stops pinning a CPU core. The visuals stay smooth
-        # either way because the animation state keeps stepping at 60 Hz.
+        # Repaint throttling — animate at ~60 Hz while actively talking/thinking
+        # so the waveform and 3D gyro rotation feel fluid, and ~30 Hz when idle.
         self._paint_tick = (self._paint_tick + 1) % 6
         _orb_active = self._orb is not None and (self._avatar is None or self.hud_style != "face")
-        active = (_orb_active or self.speaking or amp > 0.02
-                  or self.state in ("THINKING", "PROCESSING"))
-        if _blinked or (self._paint_tick % 2 == 0 if active
-                        else self._paint_tick % 3 == 0):
-            # Nothing is on screen when the window is hidden or minimised, so
-            # rendering the avatar into it is pure waste — and this app is meant
-            # to sit running all day. The animation state above keeps stepping,
-            # so it picks up mid-motion instead of snapping when you come back.
-            if self._on_screen():
+        speaking_or_thinking = (self.speaking or amp > 0.02
+                                or self.state in ("THINKING", "PROCESSING"))
+        should_paint = (_blinked or speaking_or_thinking
+                        or (_orb_active and self._paint_tick % 2 == 0)
+                        or (not _orb_active and self._paint_tick % 3 == 0))
+        if should_paint and self._on_screen():
+            if _orb_active:
+                self.update(self._dirty_orb_rect())
+            else:
                 self.update()
+
+    def _dirty_orb_rect(self) -> QRect:
+        """Tight dirty bounding box for reactor + state label + waveform."""
+        W, H = self.width(), self.height()
+        if W <= 0 or H <= 0:
+            return self.rect()
+        fw = min(W, H)
+        _sy_status = H * 0.5 + fw * 0.36
+        _band_h = max(60.0, _sy_status - 18.0)
+        _r = min(W * 0.215, _band_h * 0.235)
+        half_w = int(max(240.0, _r * 1.75))
+        x0 = max(0, (W // 2) - half_w)
+        w = min(W - x0, half_w * 2)
+        return QRect(x0, 0, w, H)
 
     def _on_screen(self) -> bool:
         """True only when this canvas can actually be seen by the user."""
@@ -910,17 +920,19 @@ class HudCanvas(QWidget):
             p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
                        Qt.AlignmentFlag.AlignCenter, name)
 
-    def paintEvent(self, _):
+    def paintEvent(self, ev):
         p = QPainter(self)
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
             return
+        dirty = ev.rect() if (ev is not None and ev.rect().isValid()) else self.rect()
+        p.setClipRect(dirty)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _use_orb = self._orb is not None and (self._avatar is None or self.hud_style != "face")
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if _use_orb:
-            p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+            p.fillRect(dirty, Qt.GlobalColor.transparent)
         else:
-            p.fillRect(self.rect(), qcol(C.BG, 88))
+            p.fillRect(dirty, qcol(C.BG, 88))
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
         W, H = self.width(), self.height()
@@ -1448,11 +1460,11 @@ class LogWidget(QTextEdit):
         elif tl.startswith("file:"):                             self._tag = "file"
         elif "err" in tl:                                        self._tag = "err"
         else:                                                    self._tag = "sys"
-        self._tmr.start(6)
+        self._tmr.start(16)
 
     def _step(self):
         if self._pos < len(self._text):
-            ch  = self._text[self._pos]
+            chunk = self._text[self._pos:self._pos + 3]
             cur = self.textCursor()
             fmt = cur.charFormat()
             col = {
@@ -1469,10 +1481,10 @@ class LogWidget(QTextEdit):
             }.get(self._tag, qcol(C.TEXT))
             fmt.setForeground(QBrush(col))
             cur.movePosition(cur.MoveOperation.End)
-            cur.insertText(ch, fmt)
+            cur.insertText(chunk, fmt)
             self.setTextCursor(cur)
             self.ensureCursorVisible()
-            self._pos += 1
+            self._pos += len(chunk)
         else:
             self._tmr.stop()
             cur = self.textCursor()
@@ -4043,9 +4055,17 @@ class MainWindow(QMainWindow):
         self._center_split.setStretchFactor(0, 3)
         self._center_split.setStretchFactor(1, 1)
         self._center_split.setCollapsible(0, False)
+        self._center_split.splitterMoved.connect(lambda *_: self._layout_holo_widgets(force=False))
         body.addWidget(self._center_split, stretch=5)
 
         root.addLayout(body, stretch=1)
+        # Reserve space above the footer for the floating bottom Command Console
+        # and radial buttons so _content_panel / _quiz_panel never overlap them.
+        self._deck_spacer = QWidget()
+        self._deck_spacer.setFixedHeight(66)
+        self._deck_spacer.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._deck_spacer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        root.addWidget(self._deck_spacer)
         root.addWidget(self._build_footer())
 
         # ── Floating Holographic Widgets (mounted over central canvas) ───────
@@ -4337,7 +4357,14 @@ class MainWindow(QMainWindow):
             self._holo_laid_out = True
         top_y = 68
         pad_x = 20
-        bot_margin = 30
+
+        bot_limit = H - 30
+        for _p in (getattr(self, "_content_panel", None), getattr(self, "_quiz_panel", None)):
+            if _p is not None and _p.isVisible():
+                py = _p.mapTo(cw, QPoint(0, 0)).y()
+                if py > top_y + 160:
+                    bot_limit = min(bot_limit, py - 8)
+        bot_margin = max(30, H - bot_limit)
 
         if force:
             self._sys_mon_widget.adjustSize()
@@ -4345,11 +4372,13 @@ class MainWindow(QMainWindow):
         elif not self._sys_mon_widget._popped_out:
             self._sys_mon_widget._clamp_move(self._sys_mon_widget.pos())
 
-        if force:
-            lh = min(255, max(165, H - top_y - self._sys_mon_widget.height() - bot_margin - 18))
-            self._log_widget.resize(262, lh)
-            self._log_widget.move(pad_x, H - lh - bot_margin)
-        elif not self._log_widget._popped_out:
+        max_lh = max(130, H - top_y - self._sys_mon_widget.height() - bot_margin - 14)
+        ideal_lh = min(255, max_lh)
+        if force or not self._log_widget._popped_out:
+            lx = pad_x if force else self._log_widget.x()
+            self._log_widget.resize(self._log_widget.width() or 262, ideal_lh)
+            ly = max(top_y + self._sys_mon_widget.height() + 10, H - ideal_lh - bot_margin)
+            self._log_widget.move(lx, ly)
             self._log_widget._clamp_move(self._log_widget.pos())
 
         if force:
@@ -4358,13 +4387,14 @@ class MainWindow(QMainWindow):
         elif not self._world_clock_widget._popped_out:
             self._world_clock_widget._clamp_move(self._world_clock_widget.pos())
 
-        if force:
+        if force or not self._file_widget._popped_out:
             self._file_widget.adjustSize()
-            self._file_widget.move(
-                W - self._file_widget.width() - pad_x,
+            fx = (W - self._file_widget.width() - pad_x) if force else self._file_widget.x()
+            fy = max(
+                top_y + self._world_clock_widget.height() + 10,
                 H - self._file_widget.height() - bot_margin,
             )
-        elif not self._file_widget._popped_out:
+            self._file_widget.move(fx, fy)
             self._file_widget._clamp_move(self._file_widget.pos())
 
         if force and hasattr(self, "_holo_video"):
@@ -4376,7 +4406,7 @@ class MainWindow(QMainWindow):
             cw_bar = min(370, max(240, W - 560))
             self._cmd_bar.setFixedWidth(cw_bar)
             cb_x = (W - cw_bar) // 2
-            cb_y = H - self._cmd_bar.height() - 10
+            cb_y = H - self._cmd_bar.height() - 16
             self._cmd_bar.move(cb_x, cb_y)
             self._cmd_bar.raise_()
 
@@ -5476,10 +5506,11 @@ class MainWindow(QMainWindow):
         """
         w = QWidget()
         w.setObjectName("ContentPanel")
+        w.setMaximumHeight(210)
         w.setStyleSheet(f"""
             QWidget#ContentPanel {{
-                background: {_glass_rgba(C.PANEL, 52)};
-                border-top: 1px solid {_glass_rgba(C.BORDER_B, 175)};
+                background: {_glass_rgba(C.PANEL, 145)};
+                border-top: 1px solid {_glass_rgba(C.BORDER_B, 195)};
             }}
         """)
         w.hide()
@@ -5520,7 +5551,7 @@ class MainWindow(QMainWindow):
             }}
             QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
         """)
-        dismiss.clicked.connect(w.hide)
+        dismiss.clicked.connect(self._hide_content_panel)
         hdr.addWidget(dismiss)
         lay.addLayout(hdr)
 
@@ -5538,7 +5569,7 @@ class MainWindow(QMainWindow):
         )
         self._content_display.setStyleSheet(f"""
             QTextEdit {{
-                background: {_glass_rgba(C.DARK, 56)};
+                background: {_glass_rgba(C.DARK, 172)};
                 color: {C.TEXT};
                 border: 1px solid {C.BORDER};
                 border-radius: 3px;
@@ -5559,6 +5590,10 @@ class MainWindow(QMainWindow):
 
         return w
 
+    def _hide_content_panel(self):
+        self._content_panel.hide()
+        QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
+
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""
         import time as _time
@@ -5575,7 +5610,8 @@ class MainWindow(QMainWindow):
         self._content_panel.show()
         if first_show:
             total = self._center_split.height()
-            self._center_split.setSizes([max(total - 220, 120), 220])
+            self._center_split.setSizes([max(total - 190, 120), 190, 0])
+        QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
 
     # ── document review ──────────────────────────────────────────────────────
     # Rendered as rich text into the content panel that already exists, rather
@@ -5660,7 +5696,8 @@ class MainWindow(QMainWindow):
         self._content_panel.show()
         if first_show:
             total = self._center_split.height()
-            self._center_split.setSizes([max(total - 260, 120), 260, 0])
+            self._center_split.setSizes([max(total - 200, 120), 200, 0])
+        QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
 
     # ── quiz panel ───────────────────────────────────────────────────────────
     # An interactive twin of the content panel. The plugin only ever hands over
@@ -5790,12 +5827,14 @@ class MainWindow(QMainWindow):
         self._quiz_panel.show()
         if first_show:
             total = self._center_split.height()
-            self._center_split.setSizes([max(total - 250, 120), 0, 250])
+            self._center_split.setSizes([max(total - 200, 120), 0, 200])
+        QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
         self._quiz_render()
 
     def _hide_quiz(self):
         self._quiz = None
         self._quiz_panel.hide()
+        QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
 
     def _quiz_clear_answers(self):
         while self._quiz_answers_lay.count():

@@ -2586,6 +2586,18 @@ class PaiLive:
             st.start()
             return st
 
+        def _safe_close(st) -> None:
+            if st is None:
+                return
+            try:
+                st.stop()
+            except Exception:
+                pass
+            try:
+                st.close()
+            except Exception:
+                pass
+
         try:
             stream = _open_spk(_spk_dev)
         except Exception as _e:
@@ -2593,10 +2605,17 @@ class PaiLive:
             # open (exclusive mode, wrong sample rate, device asleep) must not
             # cost the user their voice. Fall back to the default and say so.
             if _spk_dev is None:
-                raise
-            print(f"[PAI] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
-            self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-            stream = _open_spk(None)
+                print(f"[PAI] ⚠️  Default audio output unavailable ({_e}) — continuing silently")
+                self.ui.write_log("SYS: Audio output unavailable — using silent text/HUD mode.")
+                stream = None
+            else:
+                print(f"[PAI] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
+                try:
+                    stream = _open_spk(None)
+                except Exception as _e2:
+                    print(f"[PAI] ⚠️  Fallback audio output failed ({_e2}) — continuing silently")
+                    stream = None
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -2690,17 +2709,42 @@ class PaiLive:
                 except Exception:
                     pass
 
-                try:
-                    await asyncio.to_thread(stream.write, bytes(batch))
-                except (RuntimeError, asyncio.CancelledError):
-                    break   # executor shutting down — exit cleanly
+                if stream is None:
+                    try:
+                        dev_now = audio_devices.resolve(get_output_device(), "output")
+                        try:
+                            stream = _open_spk(dev_now)
+                        except Exception:
+                            stream = _open_spk(None)
+                    except Exception:
+                        stream = None
+
+                if stream is not None:
+                    try:
+                        await asyncio.to_thread(stream.write, bytes(batch))
+                    except (RuntimeError, asyncio.CancelledError):
+                        break   # executor shutting down — exit cleanly
+                    except sd.PortAudioError as pe:
+                        print(f"[PAI] ⚠️  Audio output error ({pe}) — recovering speaker stream")
+                        _safe_close(stream)
+                        stream = None
+                        try:
+                            dev_now = audio_devices.resolve(get_output_device(), "output")
+                            try:
+                                stream = _open_spk(dev_now)
+                            except Exception:
+                                stream = _open_spk(None)
+                            await asyncio.to_thread(stream.write, bytes(batch))
+                        except Exception as pe2:
+                            print(f"[PAI] ⚠️  Speaker stream unavailable ({pe2}) — muting audio output")
+                            _safe_close(stream)
+                            stream = None
         except Exception as e:
             print(f"[PAI] ❌ Play: {e}")
             raise
         finally:
             self.set_speaking(False)
-            stream.stop()
-            stream.close()
+            _safe_close(stream)
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 

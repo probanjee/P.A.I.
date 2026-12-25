@@ -40,6 +40,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QRadialGradient,
     QTransform,
 )
@@ -412,10 +413,12 @@ class _DrawItem:
 
 
 # Item kinds for fast integer dispatch in the depth-sorted painter
-_K_POLYLINE = 0    # (pts_2d, color_tuple, width, alpha, additive)
+_K_POLYLINE = 0    # (QPolygonF, color_tuple, width, alpha, additive)
 _K_LINE = 1        # (x0, y0, x1, y1, color_tuple, width, alpha, additive)
 _K_DOT = 2         # (x, y, rad, color_tuple, alpha, flare, additive)
 _K_TEXT = 3        # (x, y, angle_deg, ch, color_tuple, size_px, alpha)
+_K_LINE_BATCH = 4  # (lines[QLineF], color_tuple, width, alpha, additive)
+_K_DOT_BATCH = 5   # (pts[QPointF], dia, color_tuple, alpha, additive)
 
 
 def _exp_rate(dt: float, tau: float) -> float:
@@ -562,6 +565,17 @@ class ReactorOrb:
         self._logo_family = _select_logo_font()
         self._micro_family = _select_micro_font()
         self._logo_path_cache: tuple[float, QPainterPath, QRectF] | None = None
+        self._micro_adv_cache: dict[tuple[int, str], float] = {}
+        self._micro_ascent_cache: dict[int, float] = {}
+        # Precomputed NumPy arrays for vectorized 3D particle transforms
+        self._p_rad = np.array([pt[0] for pt in self._particles], dtype=np.float64)
+        self._p_ang0 = np.array([pt[1] for pt in self._particles], dtype=np.float64)
+        self._p_z0 = np.array([pt[2] for pt in self._particles], dtype=np.float64)
+        self._p_spd = np.array([pt[3] for pt in self._particles], dtype=np.float64)
+        self._p_bob = np.array([pt[4] for pt in self._particles], dtype=np.float64)
+        self._p_sz = np.array([pt[5] for pt in self._particles], dtype=np.float64)
+        self._p_kind = np.array([pt[6] for pt in self._particles], dtype=np.int32)
+        self._p_always = np.array([pt[7] for pt in self._particles], dtype=np.float64)
         # Dynamic glow sprite caches keyed by quantized (r, g, b)
         self._glow_lg_cache: dict[tuple[int, int, int], QPixmap] = {}
         self._glow_sm_cache: dict[tuple[int, int, int], QPixmap] = {}
@@ -782,7 +796,7 @@ class ReactorOrb:
                          cx: float, cy: float, r: float, expand: float,
                          base_rgb: tuple[int, int, int], rear_rgb: tuple[int, int, int],
                          width_px: float, alpha: float,
-                         additive: bool = False, chunk: int = 18) -> None:
+                         additive: bool = False, chunk: int = 32) -> None:
         """Split a projected curve into depth-sorted chunks with minimal Python overhead."""
         sx, sy, zs, sc = self._project(pts_cam, cx, cy, r)
         sxl = sx.tolist()
@@ -790,17 +804,20 @@ class ReactorOrb:
         zsl = zs.tolist()
         scl = sc.tolist()
         n = len(zsl)
+        # In front-facing pose (expand ~ 0), all curve points share identical depth;
+        # emitting a single QPolygonF avoids unnecessary multi-pass polyline splits.
+        eff_chunk = n if expand < 0.03 else max(chunk, 30)
         i = 0
         while i < n - 1:
-            j = n - 1 if i + chunk >= n else i + chunk
+            j = n - 1 if i + eff_chunk >= n else i + eff_chunk
             zm = 0.5 * (zsl[i] + zsl[j])
             sm = 0.5 * (scl[i] + scl[j])
             a_fac, rmix = self._depth_cue(zm, expand)
             col = _mix_rgb(base_rgb, rear_rgb, rmix)
-            pts = [QPointF(sxl[k], syl[k]) for k in range(i, j + 1)]
+            poly = QPolygonF([QPointF(sxl[k], syl[k]) for k in range(i, j + 1)])
             items.append(_DrawItem(
                 zm, _K_POLYLINE,
-                (pts, col, max(0.6, width_px * (0.82 + 0.24 * sm)), alpha * a_fac, additive),
+                (poly, col, max(0.6, width_px * (0.82 + 0.24 * sm)), alpha * a_fac, additive),
             ))
             i = j
 
@@ -881,18 +898,47 @@ class ReactorOrb:
         x0, y0, z0, sc0 = self._project(c0, cx, cy, r)
         x1, y1, z1, _ = self._project(c1, cx, cy, r)
 
+        x0l, y0l, z0l = x0.tolist(), y0.tolist(), z0.tolist()
+        x1l, y1l, z1l = x1.tolist(), y1.tolist(), z1.tolist()
+        all_a = al.tolist()
+        sc0l = sc0.tolist()
+
+        # Bucket ticks by depth sector + alpha level so drawLines() batches
+        # 144 ticks into ~6 fast C++ calls while preserving 3D depth sorting.
+        n_alpha_buckets = 1 if np.isscalar(alpha) else 5
+        n_z_buckets = 1 if expand < 0.03 else 6
+        z_min = float(np.min(0.5 * (z0 + z1)))
+        z_max = float(np.max(0.5 * (z0 + z1)))
+        z_span = max(1e-4, z_max - z_min)
+        buckets: dict[tuple[int, int], list] = {}
         for k in range(n):
-            ak = float(al[k])
+            ak = all_a[k]
             if ak <= 0.015:
                 continue
-            zm = 0.5 * float(z0[k] + z1[k])
+            zm = 0.5 * (z0l[k] + z1l[k])
+            zb = 0 if n_z_buckets == 1 else min(n_z_buckets - 1, int(((zm - z_min) / z_span) * n_z_buckets))
+            ab = 0 if n_alpha_buckets == 1 else min(n_alpha_buckets - 1, int(min(0.999, max(0.0, ak)) * n_alpha_buckets))
+            key = (zb, ab)
+            ent = buckets.get(key)
+            if ent is None:
+                buckets[key] = [zm, ak, sc0l[k], 1, [QLineF(x0l[k], y0l[k], x1l[k], y1l[k])]]
+            else:
+                ent[0] += zm
+                ent[1] += ak
+                ent[2] += sc0l[k]
+                ent[3] += 1
+                ent[4].append(QLineF(x0l[k], y0l[k], x1l[k], y1l[k]))
+
+        for ent in buckets.values():
+            cnt = ent[3]
+            zm = ent[0] / cnt
+            ak = ent[1] / cnt
+            sm = ent[2] / cnt
             a_fac, rmix = self._depth_cue(zm, expand)
             col = _mix_rgb(rgb, rear_rgb, rmix)
             items.append(_DrawItem(
-                zm, _K_LINE,
-                (float(x0[k]), float(y0[k]), float(x1[k]), float(y1[k]),
-                 col, max(0.55, width_px * (0.8 + 0.22 * float(sc0[k]))),
-                 ak * a_fac, additive),
+                zm, _K_LINE_BATCH,
+                (ent[4], col, max(0.55, width_px * (0.8 + 0.22 * sm)), ak * a_fac, additive),
             ))
 
     # ── Main paint entry point ───────────────────────────────────────────────
@@ -1246,15 +1292,31 @@ class ReactorOrb:
         w_od[:, 2] += z_outer
         c_od = w_od @ R_cam.T
         ox, oy, oz, osc = self._project(c_od, cx, cy, r)
+        oxl, oyl, ozl, oscl = ox.tolist(), oy.tolist(), oz.tolist(), osc.tolist()
+        oz_min = min(ozl) if ozl else 0.0
+        oz_span = max(1e-4, (max(ozl) - oz_min) if ozl else 1.0)
+        nz_b = 1 if exp < 0.03 else 5
+        dot_buckets: dict[tuple[int, int], list] = {}
         for k in range(self._outer_dot_n):
-            a_fac, rmix = self._depth_cue(float(oz[k]), exp)
-            dot_a = (0.34 if k % 3 == 0 else 0.18) * mute_dim * a_fac
+            is_maj = 1 if k % 3 == 0 else 0
+            zb = 0 if nz_b == 1 else min(nz_b - 1, int(((ozl[k] - oz_min) / oz_span) * nz_b))
+            ent = dot_buckets.get((zb, is_maj))
+            if ent is None:
+                dot_buckets[(zb, is_maj)] = [ozl[k], oscl[k], 1, [QPointF(oxl[k], oyl[k])]]
+            else:
+                ent[0] += ozl[k]
+                ent[1] += oscl[k]
+                ent[2] += 1
+                ent[3].append(QPointF(oxl[k], oyl[k]))
+        for (_zb, is_maj), ent in dot_buckets.items():
+            cnt = ent[2]
+            zm = ent[0] / cnt
+            sm = ent[1] / cnt
+            a_fac, rmix = self._depth_cue(zm, exp)
+            dot_a = (0.34 if is_maj else 0.18) * mute_dim * a_fac
             col = _mix_rgb(p_ice, p_rear, rmix)
-            items.append(_DrawItem(
-                float(oz[k]), _K_DOT,
-                (float(ox[k]), float(oy[k]), (0.95 if k % 3 == 0 else 0.68) * s * float(osc[k]),
-                 col, dot_a, False, False),
-            ))
+            rad_d = (0.95 if is_maj else 0.68) * s * sm
+            items.append(_DrawItem(zm, _K_DOT_BATCH, (ent[3], rad_d * 2.0, col, dot_a, False)))
 
         # Signature red/pink bottom sweeping arc + bright glowing node dot!
         # Positioned neatly at bottom (~6 o'clock = +90° in screen Y-down coords!) in frontal view
@@ -1350,56 +1412,69 @@ class ReactorOrb:
             ], axis=1)
             hx, hy, hz, hsc = self._project(p_hd @ R_cam.T, cx, cy, r)
             halo_env = _smoothstep(exp) * mute_dim
+            hxl, hyl, hzl, hscl = hx.tolist(), hy.tolist(), hz.tolist(), hsc.tolist()
+            hz_min = min(hzl) if hzl else 0.0
+            hz_span = max(1e-4, (max(hzl) - hz_min) if hzl else 1.0)
+            hbuckets: dict[int, list] = {}
             for k in range(self._halo_dot_n):
-                a_fac, rmix = self._depth_cue(float(hz[k]), exp)
+                zb = min(3, int(((hzl[k] - hz_min) / hz_span) * 4))
+                ent = hbuckets.get(zb)
+                if ent is None:
+                    hbuckets[zb] = [hzl[k], hscl[k], 1, [QPointF(hxl[k], hyl[k])]]
+                else:
+                    ent[0] += hzl[k]
+                    ent[1] += hscl[k]
+                    ent[2] += 1
+                    ent[3].append(QPointF(hxl[k], hyl[k]))
+            for ent in hbuckets.values():
+                cnt = ent[2]
+                zm = ent[0] / cnt
+                sm = ent[1] / cnt
+                a_fac, rmix = self._depth_cue(zm, exp)
                 col = _mix_rgb(p_ice_h, p_rear, rmix)
-                items.append(_DrawItem(
-                    float(hz[k]), _K_DOT,
-                    (float(hx[k]), float(hy[k]), 0.72 * s * float(hsc[k]),
-                     col, 0.34 * halo_env * a_fac, False, False),
-                ))
+                items.append(_DrawItem(zm, _K_DOT_BATCH, (ent[3], 1.44 * s * sm, col, 0.34 * halo_env * a_fac, False)))
 
-        # ── Layer 11: 3D Fine Dotted Particle Shell & Energy Motes ───────────
-        part_pos = []
-        part_meta = []
-        for rad, ang0, z0, spd, bob, sz, kind, always in self._particles:
-            pa = ang0 + st * spd * (1.0 + 0.5 * ts.flow)
-            rr = rad + 0.018 * math.sin(st * 0.9 + bob)
-            zz = (z0 * exp) + (0.04 * exp * math.cos(st * 0.7 + bob))
-            part_pos.append((math.cos(pa) * rr, math.sin(pa) * rr, zz))
-            vis = 1.0 if always > 0.5 else _smoothstep((exp - 0.12) / 0.65)
-            part_meta.append((sz, kind, vis, bob))
-
-        pp_cam = np.array(part_pos, dtype=np.float64) @ R_cam.T
+        # ── Layer 11: 3D Fine Dotted Particle Shell & Energy Motes (Vectorized) ──
+        pa = self._p_ang0 + st * self._p_spd * (1.0 + 0.5 * ts.flow)
+        rr = self._p_rad + 0.018 * np.sin(st * 0.9 + self._p_bob)
+        zz = (self._p_z0 * exp) + (0.04 * exp * np.cos(st * 0.7 + self._p_bob))
+        pp_cam = np.stack([np.cos(pa) * rr, np.sin(pa) * rr, zz], axis=1) @ R_cam.T
         px, py, pz, psc = self._project(pp_cam, cx, cy, r)
-        for k, (sz, kind, vis, bob) in enumerate(part_meta):
+        exp_vis = _smoothstep((exp - 0.12) / 0.65)
+        vis_arr = np.where(self._p_always > 0.5, 1.0, exp_vis)
+        twinkle_arr = 0.62 + 0.38 * np.sin(st * 2.1 + self._p_bob)
+        pxl, pyl, pzl, pscl = px.tolist(), py.tolist(), pz.tolist(), psc.tolist()
+        visl, twl, szl, kindl = vis_arr.tolist(), twinkle_arr.tolist(), self._p_sz.tolist(), self._p_kind.tolist()
+        for k in range(len(pxl)):
+            vis = visl[k]
             if vis <= 0.02:
                 continue
-            twinkle = 0.62 + 0.38 * math.sin(st * 2.1 + bob)
-            a_fac, rmix = self._depth_cue(float(pz[k]), exp)
+            twinkle = twl[k]
+            sz = szl[k]
+            kind = kindl[k]
+            zk = pzl[k]
+            sck = pscl[k]
+            a_fac, rmix = self._depth_cue(zk, exp)
             if kind == 1:
                 col = _mix_rgb(p_hot, p_rear, rmix)
                 pa_val = (0.48 + 0.25 * ts.energy) * twinkle * vis * mute_dim * a_fac
                 items.append(_DrawItem(
-                    float(pz[k]), _K_DOT,
-                    (float(px[k]), float(py[k]), sz * 1.15 * s * float(psc[k]),
-                     col, pa_val, True, True),
+                    zk, _K_DOT,
+                    (pxl[k], pyl[k], sz * 1.15 * s * sck, col, pa_val, True, True),
                 ))
             elif kind == 2:
                 col = _mix_rgb(p_white, p_rear, rmix)
                 pa_val = (0.72 + 0.22 * ts.flow) * twinkle * vis * mute_dim * a_fac
                 items.append(_DrawItem(
-                    float(pz[k]), _K_DOT,
-                    (float(px[k]), float(py[k]), sz * 1.45 * s * float(psc[k]),
-                     col, pa_val, True, True),
+                    zk, _K_DOT,
+                    (pxl[k], pyl[k], sz * 1.45 * s * sck, col, pa_val, True, True),
                 ))
             else:
                 col = _mix_rgb(p_ice, p_rear, rmix)
                 pa_val = 0.48 * twinkle * vis * mute_dim * a_fac
                 items.append(_DrawItem(
-                    float(pz[k]), _K_DOT,
-                    (float(px[k]), float(py[k]), sz * 0.85 * s * float(psc[k]),
-                     col, pa_val, False, False),
+                    zk, _K_DOT,
+                    (pxl[k], pyl[k], sz * 0.85 * s * sck, col, pa_val, False, False),
                 ))
 
         # ── Depth sort back-to-front (largest camera Z drawn first!) ─────────
@@ -1471,6 +1546,24 @@ class ReactorOrb:
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(_qc(col, al))
                     p.drawEllipse(QPointF(x, y), rad, rad)
+            elif k == _K_LINE_BATCH:
+                lines_l, col, wid, al, add = it.data
+                if al <= 0.01 or not lines_l:
+                    continue
+                _set_additive(add)
+                pen.setColor(_qc(col, al))
+                pen.setWidthF(wid)
+                p.setPen(pen)
+                p.drawLines(lines_l)
+            elif k == _K_DOT_BATCH:
+                pts_d, dia, col, al, add = it.data
+                if al <= 0.015 or not pts_d:
+                    continue
+                _set_additive(add)
+                pen.setColor(_qc(col, al))
+                pen.setWidthF(max(0.9, dia))
+                p.setPen(pen)
+                p.drawPoints(QPolygonF(pts_d))
             elif k == _K_TEXT:
                 x, y, ang_deg, ch, col, sz_px, al = it.data
                 if al <= 0.02:
@@ -1481,13 +1574,19 @@ class ReactorOrb:
                     micro_font.setPixelSize(isz)
                     p.setFont(micro_font)
                     last_micro_sz = isz
+                    if isz not in self._micro_ascent_cache:
+                        self._micro_ascent_cache[isz] = QFontMetricsF(micro_font).ascent() * 0.36
+                cw = self._micro_adv_cache.get((isz, ch))
+                if cw is None:
+                    cw = QFontMetricsF(micro_font).horizontalAdvance(ch)
+                    if len(self._micro_adv_cache) > 128:
+                        self._micro_adv_cache.clear()
+                    self._micro_adv_cache[(isz, ch)] = cw
                 p.setPen(_qc(col, al))
                 p.save()
                 p.translate(x, y)
                 p.rotate(ang_deg)
-                fm = QFontMetricsF(micro_font)
-                cw = fm.horizontalAdvance(ch)
-                p.drawText(QPointF(-cw * 0.5, fm.ascent() * 0.36), ch)
+                p.drawText(QPointF(-cw * 0.5, self._micro_ascent_cache[isz]), ch)
                 p.restore()
 
         if not logo_drawn:
