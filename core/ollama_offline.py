@@ -1,10 +1,4 @@
-"""Offline local LLM (Ollama) + local Windows SAPI STT/TTS fallback for PAI.
-
-Activates automatically when internet / Gemini Live is unavailable so PAI can
-still listen, think, speak with lip-sync & emotion, and chat locally via Ollama
-(defaulting to ``llama3:latest`` or the first installed model) without sending
-anything off-device. Automatically yields back to Gemini Live once online.
-"""
+"""Offline local LLM (Ollama) + local Windows SAPI STT/TTS + local tool execution for PAI."""
 from __future__ import annotations
 
 import base64
@@ -14,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -97,7 +92,6 @@ def ensure_ollama_running(logger: Callable[[str], None] = print) -> tuple[bool, 
     return True, models[0]
 
 
-# Persistent Windows SAPI Dictation worker (100% offline local STT)
 _SAPI_DICTATION_PS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -140,7 +134,6 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 $rec.Dispose()
 """
 
-# Persistent Windows SAPI SpeechSynthesizer worker (WAV -> stdout base64, zero temp files)
 _SAPI_TTS_PS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -258,8 +251,11 @@ def _pcm16_to_wav_b64(pcm: np.ndarray, sr: int = _SAMPLE_RATE) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+_TOOL_TAG_RE = re.compile(r"\[TOOL_CALL\](.*?)\[/TOOL_CALL\]", re.DOTALL | re.IGNORECASE)
+
+
 class OllamaOfflineEngine:
-    """Handles offline voice + text conversation via local Ollama + SAPI STT/TTS."""
+    """Offline voice + text chat + local tool execution via Ollama + SAPI STT/TTS."""
 
     def __init__(
         self,
@@ -271,6 +267,7 @@ class OllamaOfflineEngine:
         input_device_idx_fn: Callable[[], int | None],
         output_device_idx_fn: Callable[[], int | None],
         on_speech_activity_fn: Callable[[], None] | None = None,
+        execute_tool_fn: Callable[[str, dict], str] | None = None,
     ):
         self.ui = ui
         self._is_awake = is_awake_fn
@@ -280,6 +277,7 @@ class OllamaOfflineEngine:
         self._in_dev_fn = input_device_idx_fn
         self._out_dev_fn = output_device_idx_fn
         self._on_speech_activity = on_speech_activity_fn or (lambda: None)
+        self._exec_tool = execute_tool_fn
 
         self._active = False
         self._model = ""
@@ -308,6 +306,12 @@ class OllamaOfflineEngine:
     @property
     def model(self) -> str:
         return self._model
+
+    def recent_context_note(self) -> str:
+        if not self._history:
+            return ""
+        lines = [f"{m['role']}: {m['content'][:160]}" for m in list(self._history)[-6:]]
+        return "[RECENT OFFLINE CONVERSATION]\n" + "\n".join(lines) + "\n\n"
 
     def start(self) -> tuple[bool, str]:
         if self._active:
@@ -445,38 +449,76 @@ class OllamaOfflineEngine:
         self.ui.write_log(f"You: {text}")
         self.handle_user_text(text)
 
-    def chat(self, user_text: str) -> str:
-        """Query local Ollama /api/chat synchronously and return assistant reply."""
-        if not self._model:
-            ok, model = ensure_ollama_running()
-            if not ok:
-                return "Offline Ollama server is not running."
-            self._model = model
-
-        sys_prompt = self._sys_prompt_fn()
-        messages = [{"role": "system", "content": sys_prompt}]
-        messages.extend(self._history)
-        messages.append({"role": "user", "content": user_text})
-
+    def _raw_ollama(self, messages: list[dict[str, str]]) -> str:
         r = requests.post(
             f"{OLLAMA_BASE_URL}/api/chat",
             json={
                 "model": self._model,
                 "messages": messages,
                 "stream": False,
-                "options": {"temperature": 0.7, "num_predict": 220},
+                "options": {"temperature": 0.65, "num_predict": 260},
             },
             timeout=60,
         )
         r.raise_for_status()
-        reply = str((r.json().get("message") or {}).get("content") or "").strip()
+        return str((r.json().get("message") or {}).get("content") or "").strip()
+
+    def chat(self, user_text: str) -> str:
+        """Query local Ollama /api/chat and run optional local [TOOL_CALL] dispatches."""
+        if not self._model:
+            ok, model = ensure_ollama_running()
+            if not ok:
+                return "Offline Ollama server is not running."
+            self._model = model
+
+        tool_guide = ""
+        if self._exec_tool is not None:
+            tool_guide = (
+                "\n[LOCAL OFFLINE TOOLS]\n"
+                "To execute a local action directly on the PC while offline, emit EXACTLY:\n"
+                '[TOOL_CALL]{"name": "<tool>", "args": {...}}[/TOOL_CALL]\n'
+                "Available tools offline:\n"
+                "- file_controller: {action: 'create_file'|'create_folder'|'list'|'read'|'write'|'open_explorer'|'recent', path:'projects'|..., name, content}\n"
+                "- open_app: {app_name}\n"
+                "- holo_studio: {action:'generate'|'open'|'transform'|'gestures'|'close', prompt, zoom, separation, enabled}\n"
+                "- video_player: {action:'play'|'stop'|'mute'|'unmute', source}\n"
+                "- desktop_control: {action:'open_explorer'|'organize'|'list'|'stats', path}\n"
+                "- computer_control / computer_settings / recall_memory / save_memory\n"
+                "If answering directly without a tool, write plain conversational text.\n"
+            )
+
+        sys_prompt = self._sys_prompt_fn() + tool_guide
+        messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        messages.extend(self._history)
+        messages.append({"role": "user", "content": user_text})
+
+        reply = self._raw_ollama(messages)
+
+        # Dispatch at most 1 local tool call per turn so offline actions actually execute
+        m = _TOOL_TAG_RE.search(reply)
+        if m and self._exec_tool is not None:
+            try:
+                call_obj = json.loads(m.group(1).strip())
+                t_name = str(call_obj.get("name") or "").strip()
+                t_args = call_obj.get("args") if isinstance(call_obj.get("args"), dict) else {}
+                if t_name:
+                    tool_out = self._exec_tool(t_name, t_args)
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({
+                        "role": "user",
+                        "content": f"[TOOL_RESULT for {t_name}]: {tool_out}\nReply concisely using only verified facts from this result.",
+                    })
+                    reply = self._raw_ollama(messages)
+            except Exception as e:
+                reply = f"Local tool dispatch error: {e}"
+
+        reply = _TOOL_TAG_RE.sub("", reply).strip()
         if reply:
             self._history.append({"role": "user", "content": user_text})
             self._history.append({"role": "assistant", "content": reply})
         return reply
 
     def handle_user_text(self, text: str) -> None:
-        """Run Ollama inference + speak aloud + animate face/orb."""
         if not self._active or not text.strip():
             return
         with self._turn_lock:
@@ -498,7 +540,7 @@ class OllamaOfflineEngine:
             self.speak_text(reply)
 
     def speak_text(self, text: str) -> None:
-        """Synthesize offline speech via Windows SAPI and play with live audio pulse."""
+        """Synthesize offline speech via Windows SAPI and play cleanly."""
         if not text.strip():
             return
         self._speak_stop.clear()
@@ -515,7 +557,7 @@ class OllamaOfflineEngine:
                 return
             out_dev = self._out_dev_fn()
             sr = 24000
-            hop = 480  # 20 ms
+            hop = 480
             with sd.OutputStream(samplerate=sr, channels=1, dtype="int16", device=out_dev) as stream:
                 for i in range(0, pcm.size, hop):
                     if self._speak_stop.is_set() or not self._active:

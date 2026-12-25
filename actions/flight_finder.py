@@ -271,13 +271,17 @@ def _format_text_report(
     return "\n".join(lines)
 
 def _save_to_desktop(content: str, origin: str, destination: str) -> str:
+    from core import artifact_registry
     ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"flights_{origin}_{destination}_{ts}.txt".replace(" ", "_")
-    desktop  = Path.home() / "Desktop"
+    desktop  = artifact_registry.get_desktop_dir()
     desktop.mkdir(parents=True, exist_ok=True)
     filepath = desktop / filename
 
     filepath.write_text(content, encoding="utf-8")
+    artifact_registry.register_artifact(
+        filepath, kind="note", label=f"Flights {origin} to {destination}"
+    )
     print(f"[FlightFinder] 💾 Saved: {filepath}")
 
     try:

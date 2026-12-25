@@ -805,8 +805,12 @@ class _BrowserSession:
     async def screenshot(self, path: str = None) -> str:
         page = await self._get_page()
         try:
-            save_path = path or str(Path.home() / "Desktop" / "pai_screenshot.png")
+            from core import artifact_registry
+            save_path = path or str(artifact_registry.get_desktop_dir() / "pai_screenshot.png")
             await page.screenshot(path=save_path, full_page=False)
+            artifact_registry.register_artifact(
+                save_path, kind="image", label="Browser screenshot"
+            )
             return f"Screenshot saved: {save_path}"
         except Exception as e:
             return f"Screenshot error: {e}"

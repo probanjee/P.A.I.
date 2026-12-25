@@ -194,9 +194,10 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
 
 
 def _save_summary(content: str, video_url: str) -> str:
+    from core import artifact_registry
     ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"youtube_summary_{ts}.txt"
-    desktop  = Path.home() / "Desktop"
+    desktop  = artifact_registry.get_desktop_dir()
     desktop.mkdir(parents=True, exist_ok=True)
     filepath = desktop / filename
 
@@ -208,6 +209,9 @@ def _save_summary(content: str, video_url: str) -> str:
         f"{'─' * 50}\n\n"
     )
     filepath.write_text(header + content, encoding="utf-8")
+    artifact_registry.register_artifact(
+        filepath, kind="note", label=f"YouTube summary: {video_url}"
+    )
 
     try:
         if is_windows():

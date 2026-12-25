@@ -52,7 +52,10 @@ def holo_studio(
     out_path, mode = generate_holo_image(desc)
     if player and hasattr(player, "open_holo_studio"):
         player.open_holo_studio(str(out_path))
-    label = "Imagen" if "imagen" in mode else "Procedural 3D Hologram"
+    label = (
+        "Gemini 3D Image" if "image" in mode
+        else ("AI 3D Blueprint" if mode == "gemini-blueprint" else "Procedural 3D Hologram")
+    )
     return (
         f"Created 3D-style hologram ({label}) and opened it in the holographic studio "
         f"with gesture support. Exact saved path: {out_path}"

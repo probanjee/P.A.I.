@@ -29,11 +29,8 @@ def _get_api_key() -> str:
         return json.load(f)["gemini_api_key"]
     
 def _get_desktop() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_DESKTOP_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Desktop"
+    from core import artifact_registry
+    return artifact_registry.get_desktop_dir()
 
 def _build_sandbox() -> dict:
     import time

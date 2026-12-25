@@ -107,11 +107,7 @@ def _is_safe_path(target: Path) -> bool:
         return False
 
 def _get_desktop() -> Path:
-    if _OS == "Linux":
-        xdg = os.environ.get("XDG_DESKTOP_DIR", "")
-        if xdg and Path(xdg).exists():
-            return Path(xdg)
-    return Path.home() / "Desktop"
+    return artifact_registry.get_desktop_dir()
 
 def _get_downloads() -> Path:
     if _OS == "Linux":

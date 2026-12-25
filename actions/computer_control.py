@@ -62,7 +62,8 @@ _SAFE_SCREENSHOT_ROOTS = (
 )
 
 def _safe_screenshot_path(requested: str | None) -> Path:
-    fallback = Path.home() / "Desktop" / "pai_screenshot.png"
+    from core import artifact_registry
+    fallback = artifact_registry.get_desktop_dir() / "pai_screenshot.png"
     if not requested:
         return fallback
     try:

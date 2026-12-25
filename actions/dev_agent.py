@@ -12,9 +12,11 @@ def get_base_dir():
     return Path(__file__).resolve().parent.parent
 
 
+from core import artifact_registry
+
 BASE_DIR         = get_base_dir()
 API_CONFIG_PATH  = BASE_DIR / "config" / "api_keys.json"
-PROJECTS_DIR     = Path.home() / "Desktop" / "PaiProjects"
+PROJECTS_DIR     = artifact_registry.DEFAULT_PROJECTS_ROOT
 MAX_FIX_ATTEMPTS = 5
 # Model choice, timeout and fallback ladder all live in core/gemini.py.
 from core import gemini
@@ -469,6 +471,9 @@ def _build_project(
     proj_name    = re.sub(r"[^\w\-]", "_", proj_name)
     project_dir  = PROJECTS_DIR / proj_name
     project_dir.mkdir(parents=True, exist_ok=True)
+    artifact_registry.register_artifact(
+        project_dir, kind="project", label=description[:140]
+    )
 
     files        = plan.get("files", [])
     entry_point  = plan.get("entry_point", "main.py")
@@ -501,6 +506,11 @@ def _build_project(
                     already_written=file_codes,
                 )
                 file_codes[file_path] = code
+                artifact_registry.register_artifact(
+                    project_dir / file_path,
+                    kind="code",
+                    label=f"Project '{proj_name}' file",
+                )
                 time.sleep(0.4)
                 break
             except RateLimitError:

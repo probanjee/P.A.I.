@@ -187,7 +187,7 @@ _LIVE_FALLBACK = "models/gemini-3.1-flash-live-preview"
 # while still covering any burst this app actually produces — tool calls run one
 # after another, and the screen agent's loop is sequential.
 _LIVE_SLOTS = threading.BoundedSemaphore(3)
-_LIVE_SLOT_WAIT = 3.0
+_LIVE_SLOT_WAIT = 1.5
 
 _ONE_SHOT_SYSTEM = (
     "You are a data-processing function, not an assistant and not in a "

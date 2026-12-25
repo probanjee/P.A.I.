@@ -38,11 +38,11 @@ MAX_VALUE_LENGTH = 380
 # Everything above the core stays on disk and is fetched on demand by the
 # recall_memory tool — see search_memory() and format_memory_for_prompt().
 MEMORY_MAX_CHARS  = 200_000
-PROMPT_CORE_CHARS = 900
-PROMPT_INDEX_CHARS = 420
+PROMPT_CORE_CHARS = 1500
+PROMPT_INDEX_CHARS = 520
 # Most entries any one category may contribute to the core block, so a person
 # with forty stored preferences still gets their sister into the prompt.
-PROMPT_MAX_PER_CATEGORY = 6
+PROMPT_MAX_PER_CATEGORY = 9
 
 def _empty_memory() -> dict:
     return {
@@ -336,12 +336,15 @@ def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
     for w in query_words:
         if not w:
             continue
+        stem = w[:4] if len(w) >= 5 else w
         if w == hay_key:
             score += 10
-        elif w in hay_key:
+        elif w in hay_key or (len(stem) >= 4 and stem in hay_key):
             score += 6
         if w in hay_val:
             score += 3
+        elif len(stem) >= 4 and stem in hay_val:
+            score += 1
         if w in cat:
             score += 1
     return score

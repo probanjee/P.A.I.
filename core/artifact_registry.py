@@ -41,6 +41,20 @@ def _projects_root() -> Path:
     return fallback
 
 
+def get_desktop_dir() -> Path:
+    """Return the user's real Desktop directory (prefers OneDrive Desktop on Windows)."""
+    if _OS == "Windows":
+        od = Path.home() / "OneDrive" / "Desktop"
+        if od.exists():
+            return od
+    elif _OS == "Linux":
+        xdg = os.environ.get("XDG_DESKTOP_DIR", "")
+        if xdg and Path(xdg).exists():
+            return Path(xdg)
+    return Path.home() / "Desktop"
+
+
+DESKTOP_DIR = get_desktop_dir()
 DEFAULT_PROJECTS_ROOT = _projects_root()
 HOLO_IMAGES_DIR = DEFAULT_PROJECTS_ROOT / "HoloImages"
 REGISTRY_PATH = _base_dir() / "memory" / "created_artifacts.json"
@@ -55,7 +69,7 @@ def _shortcuts() -> dict[str, Path]:
         "pai_projects": DEFAULT_PROJECTS_ROOT,
         "holoimages": HOLO_IMAGES_DIR,
         "holo_images": HOLO_IMAGES_DIR,
-        "desktop": Path(os.environ.get("XDG_DESKTOP_DIR") or (home / "Desktop")) if _OS == "Linux" else home / "Desktop",
+        "desktop": DESKTOP_DIR,
         "downloads": Path(os.environ.get("XDG_DOWNLOAD_DIR") or (home / "Downloads")) if _OS == "Linux" else home / "Downloads",
         "documents": Path(os.environ.get("XDG_DOCUMENTS_DIR") or (home / "Documents")) if _OS == "Linux" else home / "Documents",
         "pictures": Path(os.environ.get("XDG_PICTURES_DIR") or (home / "Pictures")) if _OS == "Linux" else home / "Pictures",

@@ -668,9 +668,10 @@ class PaiLive:
             is_wake_enabled_fn=lambda: self._wake_enabled,
             wake_feed_fn=lambda arr: self._wake_detector.feed(arr) if self._wake_detector else None,
             system_prompt_fn=self._build_offline_system_prompt,
-            input_device_idx_fn=_get_input_device_index,
-            output_device_idx_fn=_get_output_device_index,
+            input_device_idx_fn=lambda: audio_devices.resolve(get_input_device(), "input"),
+            output_device_idx_fn=lambda: audio_devices.resolve(get_output_device(), "output"),
             on_speech_activity_fn=lambda: setattr(self, "_last_user_speech", time.monotonic()),
+            execute_tool_fn=self._execute_tool_sync,
         )
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
@@ -988,9 +989,9 @@ class PaiLive:
         if self._offline_engine.active:
             threading.Thread(
                 target=self._offline_engine.handle_user_text,
-                args=(prompt_text,),
+                args=(instruction,),
                 daemon=True,
-                name="OfflineWakeGreet",
+                name="OfflinePluginSay",
             ).start()
             return
         loop = getattr(self, "_loop", None)
@@ -1020,12 +1021,6 @@ class PaiLive:
         starts empty — only for changes the server cannot apply to a resumed
         session."""
         if self._offline_engine.active:
-            threading.Thread(
-                target=self._offline_engine.handle_user_text,
-                args=(prompt_text,),
-                daemon=True,
-                name="OfflineWakeGreet",
-            ).start()
             return
         loop = getattr(self, "_loop", None)
         ev   = self._reconnect_event
@@ -1060,6 +1055,7 @@ class PaiLive:
                 role=role, name=name, sex=sex, weight=weight, height=height,
                 photo_bytes=photo_bytes,
             )
+            self.ui.apply_profile_theme(sex)
             self.ui.write_log(f"SYS: Encrypted identity profile saved for {name} ({role}).")
             return True, f"Profile saved (encrypted vault) for {name}."
         except Exception as e:
@@ -1070,6 +1066,7 @@ class PaiLive:
             card = biometrics.get_profile_card(
                 role=role, name=name, face_score=face_score, voice_score=voice_score,
             )
+            self.ui.apply_profile_theme(card.get("sex", ""))
             self.ui.show_identity_card(card)
         except Exception as e:
             print(f"[Security] Identity card error: {e}")
@@ -1488,6 +1485,8 @@ class PaiLive:
     def _voice_bio_worker(self) -> None:
         """Background passive speaker verification worker (never blocks audio thread)."""
         while True:
+            _resumed_with = False
+            live_model = ""
             try:
                 chunk = self._voice_bio_queue.get(timeout=0.5)
             except queue.Empty:
@@ -1889,6 +1888,9 @@ class PaiLive:
         parts = [time_ctx, identity_ctx, security_ctx, artifact_ctx]
         if thought_ctx:
             parts.append(thought_ctx)
+        offline_note = self._offline_engine.recent_context_note()
+        if offline_note:
+            parts.append(offline_note)
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -1990,6 +1992,39 @@ class PaiLive:
             out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
 
         return out
+
+    def _execute_tool_sync(self, name: str, args: dict) -> str:
+        """Execute an allowed local tool synchronously for offline Ollama mode."""
+        name = (name or "").strip()
+        args = dict(args or {})
+        allowed, deny_reason = self._security.is_tool_allowed(name)
+        if not allowed:
+            self.ui.write_log(f"SYS: 🔒 Blocked offline tool '{name}' ({self._security.mode})")
+            return deny_reason
+        try:
+            if name == "save_memory":
+                category = args.get("category", "notes")
+                key = args.get("key", "")
+                value = args.get("value", "")
+                if key and value:
+                    update_memory({category: {key: {"value": value}}})
+                    return f"Saved memory: {category}/{key}."
+                return "Need key and value to save memory."
+            if name == "recall_memory":
+                return search_memory(args.get("query", ""), limit=8)
+            if name == "system_status":
+                return str(get_system_status())
+            if self._action_registry.has(name):
+                if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
+                    args["file_path"] = self.ui.current_file
+                _ctx = {"player": self.ui, "speak": self.speak,
+                        "response": None, "session_memory": None}
+                return str(self._action_registry.run(name, args, _ctx) or "Done.")
+            if self._plugin_registry.has(name):
+                return str(self._plugin_registry.run(name, args, player=self.ui, session_memory=None) or "Done.")
+            return f"Unknown or online-only tool: {name}"
+        except Exception as e:
+            return f"Tool '{name}' failed: {e}"
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
@@ -2967,6 +3002,8 @@ class PaiLive:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
         q = self._dashboard._phone_audio_queue
         while True:
+            _resumed_with = False
+            live_model = ""
             try:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
@@ -2997,6 +3034,8 @@ class PaiLive:
 
     async def _process_dashboard_commands(self) -> None:
         while True:
+            _resumed_with = False
+            live_model = ""
             try:
                 text = await asyncio.wait_for(
                     self._dashboard._command_queue.get(), timeout=0.5
@@ -3101,6 +3140,8 @@ class PaiLive:
             )
 
         while True:
+            _resumed_with = False
+            live_model = ""
             try:
                 while self._security.is_locked():
                     self.ui.set_state("SLEEPING")
@@ -3215,6 +3256,8 @@ class PaiLive:
                 raise
             except SystemExit:
                 raise
+            except asyncio.CancelledError:
+                raise
             except BaseException as e:
                 # Catches both Exception and BaseExceptionGroup (Python 3.11+
                 # TaskGroup raises BaseExceptionGroup when tasks are cancelled
@@ -3259,7 +3302,7 @@ class PaiLive:
                 # difference between "PAI is quieter today" and "PAI does
                 # not start today": one model means one daily limit, and the
                 # limit always arrives mid-conversation.
-                if _gemini.note_live_failure(live_model, err_str):
+                if live_model and _gemini.note_live_failure(live_model, err_str):
                     nxt = _gemini.live_model()
                     self.ui.write_log(
                         f"SYS: Switching to {nxt.split('/')[-1]} — the previous "
@@ -3359,14 +3402,21 @@ def main():
     ui = PaiUI("face.png")
 
     def runner():
-        ui.wait_for_api_key()
-        pai = PaiLive(ui)
         try:
+            ui.wait_for_api_key()
+            pai = PaiLive(ui)
             asyncio.run(pai.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                ui.write_log(f"ERR: Startup failed — {e}")
+                ui.set_state("SLEEPING")
+            except Exception:
+                pass
 
-    threading.Thread(target=runner, daemon=True).start()
+    threading.Thread(target=runner, daemon=True, name="PAIMainRunner").start()
     ui.root.mainloop()
 
 if __name__ == "__main__":

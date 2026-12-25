@@ -144,6 +144,15 @@ _HUE_LINKED = (
 _PALETTE_DEFAULTS: dict[str, str] = {k: getattr(C, k) for k in _HUE_LINKED}
 
 DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
+FEMALE_UI_COLOR  = "#ff66b2"   # Soft luminous rose-pink loved worldwide
+
+
+def accent_for_sex(sex: str) -> str:
+    """Return Female rose-pink (#ff66b2) for female profiles, default Cyan otherwise."""
+    s = (sex or "").strip().lower()
+    if s in ("female", "f", "woman", "girl", "lady", "she", "her"):
+        return FEMALE_UI_COLOR
+    return DEFAULT_UI_COLOR
 
 
 def apply_ui_accent(accent_hex: str) -> bool:
@@ -173,11 +182,15 @@ def apply_ui_accent(accent_hex: str) -> bool:
     acc_h, acc_s, _av = _hsv(accent_hex)
     dh   = acc_h - base_h
     grey = acc_s < 0.08   # near-grey accent → the whole theme is desaturated
+    sat_scale = (max(0.68, min(1.0, acc_s / 0.85))
+                 if (not grey and 0.15 <= acc_s <= 0.84) else 1.0)
 
     for key, hex0 in _PALETTE_DEFAULTS.items():
         h, s, v = _hsv(hex0)
         if grey:
             s *= 0.15
+        elif sat_scale < 1.0:
+            s *= sat_scale
         r, g, b = colorsys.hsv_to_rgb((h + dh) % 1.0, s, v)
         setattr(C, key, "#{:02x}{:02x}{:02x}".format(
             int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5)))
@@ -1986,10 +1999,10 @@ class HueWheel(QWidget):
 
 
 class CustomizeOverlay(QWidget):
-    """Floating overlay — change assistant name, user name, UI colour and voice."""
+    """Floating overlay — change assistant name, user name and voice."""
 
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
-    _OW, _OH = 400, 588
+    _OW, _OH = 400, 356
 
     def __init__(self, assistant_name="PAI", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
@@ -2064,45 +2077,12 @@ class CustomizeOverlay(QWidget):
         lay.addLayout(voice_row)
         self._refresh_voice_btns()
 
-        # ── UI colour — colour wheel ─────────────────────────────────────────
-        lay.addSpacing(4)
-        clr_hdr = QHBoxLayout()
-        clr_hdr.addWidget(_lbl("UI COLOUR  —  drag the handle", 8,
-                               color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
-        clr_hdr.addStretch()
-        df_btn = QPushButton("DEFAULT")
-        df_btn.setFixedSize(64, 20)
-        df_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
-        df_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        df_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent; color: {C.TEXT_MED};
-                border: 1px solid {C.BORDER}; border-radius: 3px;
-            }}
-            QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
-        """)
-        df_btn.clicked.connect(lambda: self._set_color(DEFAULT_UI_COLOR))
-        clr_hdr.addWidget(df_btn)
-        lay.addLayout(clr_hdr)
-
-        self._initial_color = (ui_color or DEFAULT_UI_COLOR).strip().lower()
-        self._sel_color     = self._initial_color
-        self.on_preview     = None   # callable(hex) — live preview; MainWindow wires it
-
-        self._wheel = HueWheel(self._sel_color)
-        wheel_row = QHBoxLayout()
-        wheel_row.addStretch(); wheel_row.addWidget(self._wheel); wheel_row.addStretch()
-        lay.addLayout(wheel_row)
-        self._wheel.hue_picked.connect(self._on_wheel_pick)
-        self._wheel.hue_committed.connect(self._on_wheel_commit)
-
-        self._hex_input = QLineEdit(self._sel_color)
-        self._hex_input.setPlaceholderText("#00d4ff   (custom hex colour)")
-        self._hex_input.setFont(QFont("Courier New", 10))
-        self._hex_input.setFixedHeight(28)
-        self._hex_input.setStyleSheet(_fs)
-        self._hex_input.textEdited.connect(self._on_hex_edited)
-        lay.addWidget(self._hex_input)
+        self._initial_color = (ui_color or C.PRI or DEFAULT_UI_COLOR).strip().lower()
+        lay.addSpacing(2)
+        lay.addWidget(_lbl(
+            "UI THEME  ·  Auto-adapts to biometric gender (Male: Cyan · Female: Rose Pink)",
+            7, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft,
+        ))
 
         lay.addSpacing(6)
         btn_row = QHBoxLayout(); btn_row.setSpacing(8)
@@ -2158,48 +2138,13 @@ class CustomizeOverlay(QWidget):
                     QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
                 """)
 
-    # ── colour flow ──────────────────────────────────────────────────────────
-    def _set_color(self, hx: str, update_wheel: bool = True, preview: bool = True):
-        """Updates the selected colour; hex box + wheel stay in sync, theme is live-previewed."""
-        self._sel_color = hx.strip().lower()
-        self._hex_input.blockSignals(True)
-        self._hex_input.setText(self._sel_color)
-        self._hex_input.blockSignals(False)
-        if update_wheel:
-            self._wheel.set_color(self._sel_color)
-        if preview and self.on_preview:
-            self.on_preview(self._sel_color)
-
-    def _on_wheel_pick(self, hx: str):
-        # While dragging: update the hex box, don't apply the theme yet
-        self._sel_color = hx
-        self._hex_input.blockSignals(True)
-        self._hex_input.setText(hx)
-        self._hex_input.blockSignals(False)
-
-    def _on_wheel_commit(self, hx: str):
-        # Handle released → live-preview the whole interface
-        self._set_color(hx, update_wheel=False)
-
-    def _on_hex_edited(self, text: str):
-        t = text.strip().lower()
-        if t.startswith("#") and len(t) == 7:
-            try:
-                int(t[1:], 16)
-            except ValueError:
-                return
-            self._set_color(t, update_wheel=True, preview=True)
-
     def _cancel(self):
-        # If a preview was applied, revert to the colour from launch
-        if self.on_preview and self._sel_color != self._initial_color:
-            self.on_preview(self._initial_color)
         self.hide()
 
     def _save(self):
         name = self._name_input.text().strip() or "PAI"
         user = self._user_input.text().strip()
-        self.saved.emit(name, user, self._sel_color or DEFAULT_UI_COLOR, self._sel_voice)
+        self.saved.emit(name, user, self._initial_color or C.PRI or DEFAULT_UI_COLOR, self._sel_voice)
         self.hide()
 
 
@@ -3825,6 +3770,7 @@ class MainWindow(QMainWindow):
     _sec_lock_sig   = pyqtSignal(bool, str, bool)           # (locked, detail, first_time)
     _widget_mode_sig = pyqtSignal(bool, str)                # (enter_widget, task_label)
     _dev_mode_sig   = pyqtSignal(bool, str)                 # (enabled, workspace)
+    _theme_accent_sig = pyqtSignal(str)                     # hex accent (gender-auto / theme)
     _id_card_sig    = pyqtSignal(dict)                      # verified user holo ID card
     _holo_open_sig  = pyqtSignal(str, str)                  # (image_path, generate_prompt)
     _holo_close_sig = pyqtSignal()
@@ -3841,10 +3787,17 @@ class MainWindow(QMainWindow):
         self._assistant_name: str = (_cfg.get("assistant_name") or "PAI").strip()
         _display = self._assistant_name.upper()
 
-        # Apply the saved UI colour BEFORE panels/stylesheets are built
-        _ui_color = (_cfg.get("ui_color") or "").strip()
-        if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
-            apply_ui_accent(_ui_color)
+        # Derive initial UI accent from biometric profile gender (Male=default Cyan, Female=Rose Pink)
+        _boot_accent = DEFAULT_UI_COLOR
+        try:
+            from core import biometrics as _bio
+            if _bio.has_creator_face():
+                _card = _bio.get_profile_card("creator")
+                _boot_accent = accent_for_sex(_card.get("sex", ""))
+        except Exception:
+            pass
+        if _boot_accent.lower() != DEFAULT_UI_COLOR:
+            apply_ui_accent(_boot_accent)
 
         self.setWindowTitle("Pai ∂")
         # Frameless + per-pixel translucent background (required together on Windows
@@ -4258,6 +4211,7 @@ class MainWindow(QMainWindow):
         self._sec_lock_sig.connect(self._apply_security_lock_banner)
         self._widget_mode_sig.connect(self._set_widget_mode)
         self._dev_mode_sig.connect(self._apply_dev_mode)
+        self._theme_accent_sig.connect(self._apply_accent_color)
         self._id_card_sig.connect(lambda card: self._id_card.show_profile(card))
         self._holo_open_sig.connect(self._on_holo_studio_open)
         self._holo_close_sig.connect(lambda: self._holo_studio.hide())
@@ -6409,7 +6363,7 @@ class MainWindow(QMainWindow):
         ov = CustomizeOverlay(
             cfg.get("assistant_name", "PAI") or "PAI",
             cfg.get("user_name", ""),
-            cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
+            C.PRI or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
             parent=cw,
         )
@@ -6420,16 +6374,9 @@ class MainWindow(QMainWindow):
             (cw.height() - oh) // 2,
             ow, oh,
         )
-        ov.on_preview = self._preview_ui_color
         ov.saved.connect(self._apply_name_update)
         ov.show()
         self._customize_overlay = ov
-
-    def _preview_ui_color(self, hex_color: str):
-        """Live preview — paints the whole interface the new colour (does NOT write to config)."""
-        old = current_palette()
-        if apply_ui_accent(hex_color):
-            retheme_all_widgets(old, current_palette())
 
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
@@ -6445,14 +6392,6 @@ class MainWindow(QMainWindow):
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
 
-        color_changed = False
-        if ui_color:
-            old = current_palette()
-            if apply_ui_accent(ui_color):
-                # Live-paint the whole interface (panels, buttons, borders, HUD)
-                retheme_all_widgets(old, current_palette())
-                color_changed = old["PRI"] != C.PRI
-
         # Voice change → persist and, if it actually changed, rebuild the Live
         # session so the new voice takes effect (it's fixed at connect time).
         voice_changed = False
@@ -6466,12 +6405,8 @@ class MainWindow(QMainWindow):
             data = _read_full_config()
             data["assistant_name"] = self._assistant_name
             data["user_name"] = user_name.strip()
-            if ui_color:
-                data["ui_color"] = ui_color.strip().lower()
             API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
             self._log.append_log(f"SYS: Identity updated — {display}")
-            if color_changed:
-                self._log.append_log(f"SYS: UI colour applied — {ui_color}")
             if voice_changed:
                 self._log.append_log(f"SYS: Voice set — {voice}")
         except Exception as e:
@@ -6698,6 +6633,45 @@ class MainWindow(QMainWindow):
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
+    def _refresh_live_theme_widgets(self) -> None:
+        for hw in getattr(self, "_holo_widgets", ()):
+            try:
+                if hasattr(hw, "refresh_theme"):
+                    hw.refresh_theme()
+                else:
+                    hw.update()
+            except Exception:
+                pass
+        for rb in (
+            getattr(self, "_audio_radial", None),
+            getattr(self, "_hud_radial", None),
+            getattr(self, "_id_card", None),
+            getattr(self, "_orb_widget", None),
+        ):
+            if rb is not None:
+                try:
+                    rb.update()
+                except Exception:
+                    pass
+        try:
+            self._sync_hud_radial_meta()
+        except Exception:
+            pass
+        self.hud.update()
+
+    def _apply_accent_color(self, hex_color: str) -> None:
+        """Apply accent colour live across HUD and holographic panels (gender auto-theme)."""
+        hx = (hex_color or DEFAULT_UI_COLOR).strip().lower()
+        if self._dev_mode_active:
+            self._pre_dev_accent = hx
+            return
+        if (C.PRI or "").strip().lower() == hx:
+            return
+        old = current_palette()
+        if apply_ui_accent(hx):
+            retheme_all_widgets(old, current_palette())
+            self._refresh_live_theme_widgets()
+
     def _apply_dev_mode(self, enabled: bool, workspace: str = "") -> None:
         enabled = bool(enabled)
         if enabled == self._dev_mode_active:
@@ -6726,16 +6700,7 @@ class MainWindow(QMainWindow):
                 self._orb_widget.dev_mode = False
                 self._orb_widget.update()
             self._dev_beacon.hide()
-        for hw in getattr(self, "_holo_widgets", ()):
-            try:
-                hw.refresh_theme()
-            except Exception:
-                pass
-        for rb in (getattr(self, "_audio_radial", None), getattr(self, "_hud_radial", None)):
-            if rb is not None:
-                rb.update()
-        self._sync_hud_radial_meta()
-        self.hud.update()
+        self._refresh_live_theme_widgets()
 
     def _apply_emotion(self, emotion: str, intensity: float, reason: str = "") -> None:
         self.hud.set_emotion(emotion, intensity=intensity, reason=reason)
@@ -7251,6 +7216,10 @@ class PaiUI:
     @property
     def assistant_name(self) -> str:
         return self._win._assistant_name
+
+    def apply_profile_theme(self, sex: str) -> None:
+        """Thread-safe: switch UI accent automatically from verified profile gender."""
+        self._win._theme_accent_sig.emit(accent_for_sex(sex))
 
     def start_speaking(self):
         self.set_state("SPEAKING")
