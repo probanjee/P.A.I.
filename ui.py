@@ -490,6 +490,7 @@ class HudCanvas(QWidget):
             self.hud_style = "face"
         self._core_phase = 0.0
         self.emotion     = "calm"
+        self.emo_intensity = 0.6
 
         self._tick       = 0
         self._scale      = 1.0
@@ -536,9 +537,15 @@ class HudCanvas(QWidget):
 
     def set_emotion(self, emotion: str, intensity: float = 0.85, reason: str = "") -> None:
         self.emotion = (emotion or "calm").strip().lower()
+        self.emo_intensity = max(0.0, min(1.0, float(intensity)))
         if self._avatar is not None:
             try:
-                self._avatar.set_emotion(self.emotion, intensity=intensity, hold=12.0)
+                self._avatar.set_emotion(self.emotion, intensity=self.emo_intensity, hold=12.0)
+            except Exception:
+                pass
+        if self._orb is not None:
+            try:
+                self._orb.set_emotion(self.emotion, intensity=self.emo_intensity)
             except Exception:
                 pass
         self.update()
@@ -681,7 +688,8 @@ class HudCanvas(QWidget):
                               v_hop=(sched[2] if sched is not None else 0.02))
         elif self._orb is not None:
             self._orb.step(dt, amp, speaking=self.speaking,
-                           muted=self.muted, state=self.state)
+                           muted=self.muted, state=self.state,
+                           emotion=self.emotion, emo_intensity=self.emo_intensity)
         else:
             # Fallback core: slow "breathing" base target, lifted by the level.
             if now - self._last_t > (0.12 if self.speaking else 0.5):
@@ -1022,35 +1030,50 @@ class HudCanvas(QWidget):
         else:
             sym = "●" if self._blink else "○"
             txt, col = f"{sym}  {self.state}", qcol(C.PRI)
-        if not self.muted and self.state not in ("SLEEPING", "INITIALISING", "STANDBY") and getattr(self, "emotion", "calm") != "calm":
-            txt = f"{txt}  ·  {self.emotion.upper()}"
         p.setPen(QPen(col, 1))
         p.setFont(QFont("Bahnschrift", 11, QFont.Weight.Bold))
         p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
 
-        # waveform — reacts to the real audio level (mic while listening,
-        # PAI's own voice while speaking). Falls back to a gentle idle
-        # ripple when there's no sound. _amp_disp is the smoothed 0–1 level.
+        # waveform — reacts to voice level AND active emotional cadence/hue.
         wy = sy + 30
         N, bw = 36, 8
         wx0 = (W - N * bw) / 2
         amp = self._amp_disp
         mid = (N - 1) / 2.0
+        _emo = getattr(self, "emotion", "calm")
+        _shim_rate = (0.28 if _emo in ("excited", "playful")
+                      else (0.11 if _emo == "concerned" else 0.18))
+        _emo_tint = None
+        if not self.muted and not self.dev_mode and self.state != "SLEEPING" and _emo != "calm":
+            _emo_tint = {
+                "happy":     QColor("#ffde68"),
+                "excited":   QColor("#ffea82"),
+                "curious":   QColor("#5effe8"),
+                "focused":   QColor("#d8f6ff"),
+                "concerned": QColor("#ff7446"),
+                "playful":   QColor("#ff92d4"),
+            }.get(_emo)
         for i in range(N):
             if self.muted:
                 hgt, cl = 2, qcol(C.MUTED_C)
             else:
                 env     = (1.0 - abs(i - mid) / mid) ** 0.7      # center-weighted hump
-                shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
+                shimmer = 0.55 + 0.45 * math.sin(self._tick * _shim_rate + i * 0.7)
                 idle    = 3.0 + 2.0 * math.sin(self._tick * 0.09 + i * 0.6)
                 hgt     = int(max(2, min(24, idle + amp * 22.0 * env * shimmer)))
                 if _use_orb:
-                    # Match the active HUD state colour (or crimson in Dev Mode)
+                    # Match the active HUD state colour + subtle emotional tint
                     _w_base = (QColor("#ff1e3a") if self.dev_mode
                                else qcol(C.ACC) if self.speaking
                                else qcol(C.ACC2) if self.state in ("THINKING", "PROCESSING")
                                else qcol(C.GREEN) if self.state == "LISTENING"
                                else qcol(C.PRI))
+                    if _emo_tint is not None:
+                        _w_base = QColor(
+                            int(_w_base.red() * 0.62 + _emo_tint.red() * 0.38),
+                            int(_w_base.green() * 0.62 + _emo_tint.green() * 0.38),
+                            int(_w_base.blue() * 0.62 + _emo_tint.blue() * 0.38),
+                        )
                     if amp > 0.05:
                         cl = _w_base if hgt > 12 else QColor(_w_base.red() // 2, _w_base.green() // 2, _w_base.blue() // 2)
                     else:
@@ -7111,9 +7134,15 @@ class PaiUI:
 
     def set_emotion(self, emotion: str, intensity: float = 0.85, reason: str = "") -> None:
         self.emotion = (emotion or "calm").strip().lower()
+        self.emo_intensity = max(0.0, min(1.0, float(intensity)))
         if self._avatar is not None:
             try:
-                self._avatar.set_emotion(self.emotion, intensity=intensity, hold=12.0)
+                self._avatar.set_emotion(self.emotion, intensity=self.emo_intensity, hold=12.0)
+            except Exception:
+                pass
+        if self._orb is not None:
+            try:
+                self._orb.set_emotion(self.emotion, intensity=self.emo_intensity)
             except Exception:
                 pass
         self.update()

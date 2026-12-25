@@ -121,6 +121,7 @@ from core                      import autonomous_mind
 from core.emotion              import EmotionEngine, infer_emotion_from_text
 from core.ollama_offline      import OllamaOfflineEngine
 from core                      import dev_mode as _dev_mode
+from core                      import startup_sfx
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
@@ -660,6 +661,8 @@ class PaiLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._emotion_engine   = EmotionEngine()
+        self._startup_sfx_played = False
+        self._startup_sfx_lock = threading.Lock()
         self._offline_mode     = False
         self._offline_announced = False
         self._offline_engine   = OllamaOfflineEngine(
@@ -756,6 +759,16 @@ class PaiLive:
         self._sync_security_ui()
 
     # ── Wake word: state machine ─────────────────────────────────────────────
+
+    def _play_startup_sfx_once(self) -> None:
+        """Play initialization chime strictly once when PAI first starts work."""
+        with self._startup_sfx_lock:
+            if self._startup_sfx_played:
+                return
+            self._startup_sfx_played = True
+        startup_sfx.play_startup_sfx(
+            lambda: audio_devices.resolve(get_output_device(), "output")
+        )
 
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
@@ -2496,6 +2509,10 @@ class PaiLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                u_emo, u_int = infer_emotion_from_text(txt)
+                                if u_emo != "calm":
+                                    self._emotion_engine.set(u_emo, u_int, reason="user_tone")
+                                    self.ui.set_emotion(u_emo, u_int, "user_tone")
 
                         if sc.turn_complete:
                             if self._turn_done_event:
@@ -3046,8 +3063,6 @@ class PaiLive:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
         q = self._dashboard._phone_audio_queue
         while True:
-            _resumed_with = False
-            live_model = ""
             try:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
@@ -3230,6 +3245,7 @@ class PaiLive:
                     self._interrupted          = False
 
                     print("[PAI] Connected.")
+                    self._play_startup_sfx_once()
                     if self._offline_mode:
                         self._offline_mode = False
                         self._offline_announced = False
@@ -3411,6 +3427,7 @@ class PaiLive:
                         ok_ol, ol_model = await asyncio.to_thread(self._offline_engine.start)
                         if ok_ol:
                             self._offline_mode = True
+                            self._play_startup_sfx_once()
                             if not self._offline_announced:
                                 self._offline_announced = True
                                 self.ui.write_log(

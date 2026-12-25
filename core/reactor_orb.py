@@ -501,6 +501,13 @@ class ReactorOrb:
         self._cur_primary: tuple[int, int, int] = NEON_PINK
         self._cur_accent: tuple[int, int, int] = CRIMSON
         self._color_ready = False
+        self._emotion: str = "calm"
+        self._emo_intensity: float = 0.0
+        self._emo_spin_mult: float = 1.0
+        self._emo_energy: float = 0.0
+        self._emo_flow: float = 0.0
+        self._emo_tint: tuple[int, int, int] = NEON_PINK
+        self._emo_tint_mix: float = 0.0
 
         # Precompute unit-circle lookup tables
         self._n_ring = 144
@@ -648,8 +655,13 @@ class ReactorOrb:
         else:
             self._pose = _awake_timeline(self._state, self._amp, self._speaking, self._muted)
 
+    def set_emotion(self, emotion: str, intensity: float = 0.85) -> None:
+        self._emotion = (emotion or "calm").strip().lower()
+        self._emo_intensity = max(0.0, min(1.0, float(intensity)))
+
     def step(self, dt: float, amp: float = 0.0, *, speaking: bool = False,
-             muted: bool = False, state: str = "READY") -> None:
+             muted: bool = False, state: str = "READY",
+             emotion: str | None = None, emo_intensity: float | None = None) -> None:
         clamped_dt = min(0.08, max(0.0, float(dt)))
         self._manual_time = False
         self._time += clamped_dt
@@ -657,6 +669,10 @@ class ReactorOrb:
         self._speaking = bool(speaking)
         self._muted = bool(muted)
         self._state = state or "READY"
+        if emotion is not None:
+            self._emotion = (emotion or "calm").strip().lower()
+        if emo_intensity is not None:
+            self._emo_intensity = max(0.0, min(1.0, float(emo_intensity)))
 
         sleeping = self._is_sleeping(self._state, self._speaking)
         if sleeping and not self._was_sleeping:
@@ -671,7 +687,23 @@ class ReactorOrb:
             k = _exp_rate(clamped_dt, 0.22)
             self._pose = _blend_timeline(self._pose, tgt, k) if abs(self._pose.expand - tgt.expand) > 0.015 else tgt
             rate = 0.55 if muted else 0.90
+            ek = _exp_rate(clamped_dt, 0.35)
+            self._emo_spin_mult += (1.0 - self._emo_spin_mult) * ek
+            self._emo_energy += (0.0 - self._emo_energy) * ek
+            self._emo_flow += (0.0 - self._emo_flow) * ek
+            self._emo_tint_mix += (0.0 - self._emo_tint_mix) * ek
         else:
+            from core.emotion import orb_emotion_params
+            sp_m, en_b, fl_b, t_rgb, t_mix = orb_emotion_params(
+                self._emotion, 0.0 if muted else self._emo_intensity
+            )
+            ek = _exp_rate(clamped_dt, 0.28)
+            self._emo_spin_mult += (sp_m - self._emo_spin_mult) * ek
+            self._emo_energy += (en_b - self._emo_energy) * ek
+            self._emo_flow += (fl_b - self._emo_flow) * ek
+            self._emo_tint = t_rgb
+            self._emo_tint_mix += (t_mix - self._emo_tint_mix) * ek
+
             tgt = _awake_timeline(self._state, self._amp, self._speaking, self._muted)
             k = _exp_rate(clamped_dt, 0.26)
             self._pose = _blend_timeline(self._pose, tgt, k)
@@ -681,13 +713,13 @@ class ReactorOrb:
             if muted:
                 rate = 0.35
             elif speaking:
-                rate = 1.35
+                rate = 1.35 * self._emo_spin_mult
             elif self._state in ("THINKING", "PROCESSING"):
-                rate = 1.65
+                rate = 1.65 * self._emo_spin_mult
             elif self._state == "LISTENING":
-                rate = 1.15
+                rate = 1.15 * self._emo_spin_mult
             else:
-                rate = 0.85
+                rate = 0.85 * self._emo_spin_mult
 
         self._spin_time += clamped_dt * rate
 
@@ -966,6 +998,9 @@ class ReactorOrb:
             max(0, min(255, int(tgt_pri[1] * 0.78))),
             max(0, min(255, int(tgt_pri[2] * 0.94))),
         ))
+        if not self._manual_time and self._emo_tint_mix > 0.01 and not self._muted:
+            tgt_acc = _mix_rgb(tgt_acc, self._emo_tint, self._emo_tint_mix)
+            tgt_pri = _mix_rgb(tgt_pri, self._emo_tint, self._emo_tint_mix * 0.36)
         if self._manual_time or not self._color_ready:
             self._cur_primary = tgt_pri
             self._cur_accent = tgt_acc
@@ -981,9 +1016,10 @@ class ReactorOrb:
         exp = ts.expand
         amp = self._amp if not self._muted else self._amp * 0.15
         mute_dim = 0.52 if self._muted else 1.0
-        glow_boost = (1.0 + 0.42 * ts.energy + 0.34 * amp
+        emo_en = 0.0 if self._manual_time else self._emo_energy
+        glow_boost = max(0.45, (1.0 + 0.42 * (ts.energy + emo_en) + 0.34 * amp
                       + (0.14 if self._speaking and not self._muted else 0.0)
-                      + 0.38 * ts.recon_flash) * mute_dim
+                      + 0.38 * ts.recon_flash) * mute_dim)
         s = max(0.45, r / 190.0)   # normalized stroke scale (ref ~190 px radius)
 
         p.save()

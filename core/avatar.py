@@ -198,6 +198,10 @@ class HoloAvatar:
         self._emo_lids = 0.0
         self._emo_wide = 0.0
         self._emo_sway = 1.0
+        self._emo_smile_tgt = 0.0
+        self._emo_roll_tgt = 0.0
+        self._smile = 0.0
+        self._roll = 0.0
 
         # ── viseme ──────────────────────────────────────────────────────────
         # Loudness alone only answers "how far open", which is why an RMS-driven
@@ -260,11 +264,13 @@ class HoloAvatar:
         self._emotion = (emotion or "calm").strip().lower()
         self._emo_intensity = max(0.0, min(1.0, float(intensity)))
         self._emo_until = self._t + max(1.0, float(hold))
-        b, l, w, s = face_params(self._emotion, self._emo_intensity)
+        b, l, w, s, sm, rl = face_params(self._emotion, self._emo_intensity)
         self._emo_brow = b
         self._emo_lids = l
         self._emo_wide = w
         self._emo_sway = s
+        self._emo_smile_tgt = sm
+        self._emo_roll_tgt = rl
 
     def step(self, dt: float, amp: float, speaking: bool = False,
              muted: bool = False, state: str = "",
@@ -416,7 +422,9 @@ class HoloAvatar:
         # Lips lead the jaw slightly in real speech, so they track a touch
         # faster; they also relax to neutral the moment the voice stops.
         wide_t = v_wide if (live and v_open is not None) else (self._emo_wide if not asleep else 0.0)
-        self._wide += (max(-1.0, min(1.0, wide_t)) - self._wide) * _rate(dt, 0.030)
+        self._wide += (max(-1.0, min(1.0, wide_t)) - self._wide) * _rate(dt, 0.045)
+        self._smile += ((self._emo_smile_tgt if not asleep else 0.0) - self._smile) * _rate(dt, 0.16)
+        self._roll += ((self._emo_roll_tgt if not asleep else 0.0) - self._roll) * _rate(dt, 0.22)
 
         self._glow += ((0.0 if muted else amp) - self._glow) * (
             0.35 if (0.0 if muted else amp) > self._glow else 0.10)
@@ -461,13 +469,20 @@ class HoloAvatar:
             # head, which is to say invisible.
             v[:, 1] += self._brow_w * (self._brow * _BROW_LIFT)
 
-        if abs(self._wide) > 0.01 and self._mouth > 0.0:
-            # Spread pulls the corners out and flattens the lips back; rounding
-            # draws them in and pushes them forward into a purse.
-            k = self._lips_w * (self._wide * self._mouth)
-            v[:, 0] += k * (v[:, 0] - self._lip_c[0]) * 0.55
-            v[:, 1] += k * (v[:, 1] - self._lip_c[1]) * 0.30
+        if abs(self._wide) > 0.01:
+            # Spread/smile pulls lip corners out and lifts/drops corners even when silent!
+            mw = max(self._mouth, 0.65 * abs(self._wide))
+            k = self._lips_w * (self._wide * mw)
+            dx = v[:, 0] - self._lip_c[0]
+            v[:, 0] += k * dx * 0.60
+            v[:, 1] += k * (v[:, 1] - self._lip_c[1]) * 0.28
             v[:, 2] -= k * 0.055
+
+        if abs(self._smile) > 0.01:
+            # Real corner lift (happy/playful smile) or downturn (concerned frown)
+            dx = np.abs(v[:, 0] - self._lip_c[0])
+            corner_k = np.clip(dx / 0.18, 0.0, 1.4) ** 1.35
+            v[:, 1] += self._lips_w * (self._smile * 0.095 * corner_k)
 
         if self._mouth > 0.004:
             px, py, pz = JAW_PIVOT
@@ -480,11 +495,18 @@ class HoloAvatar:
 
         cy, sy = math.cos(self._yaw), math.sin(self._yaw)
         cp, sp = math.cos(self._pitch), math.sin(self._pitch)
-        m = np.array([
+        cr, sr = math.cos(self._roll), math.sin(self._roll)
+        m_yp = np.array([
             [cy, 0.0, sy],
             [sp * sy, cp, -sp * cy],
             [-cp * sy, sp, cp * cy],
         ], dtype=np.float32)
+        m_r = np.array([
+            [cr, -sr, 0.0],
+            [sr, cr, 0.0],
+            [0.0, 0.0, 1.0],
+        ], dtype=np.float32)
+        m = m_r @ m_yp
 
         return v @ m.T, self._n0 @ m.T
 
