@@ -13,8 +13,13 @@ _SOUND_DIR = Path(__file__).resolve().parent.parent / "sound"
 _SOUND_PATH = _SOUND_DIR / "task_sfx.wav"
 _OPEN_APP_SOUND_PATH = _SOUND_DIR / "open_app_sfx.wav"
 _WAKE_SOUND_PATH = _SOUND_DIR / "wake_sfx.wav"
+_FACE_SCAN_SOUND_PATH = _SOUND_DIR / "face_scan_sfx.wav"
+_DEV_MODE_SOUND_PATH = _SOUND_DIR / "dev_mode_sfx.wav"
+_DEV_MODE_OFF_SOUND_PATH = _SOUND_DIR / "dev_mode_off_sfx.wav"
 _CACHE: dict[Path, tuple[np.ndarray, int]] = {}
 _LOCK = threading.Lock()
+_SCAN_LOCK = threading.Lock()
+_ACTIVE_SCAN_STOP: threading.Event | None = None
 
 
 def _build_synth_wave() -> tuple[np.ndarray, int]:
@@ -141,6 +146,73 @@ def play_open_app_sfx(output_device_idx_fn: Callable[[], int | None] | None = No
 def play_wake_sfx(output_device_idx_fn: Callable[[], int | None] | None = None) -> None:
     """Play the wakeup sound effect when PAI wakes up."""
     _play_wav_async(_WAKE_SOUND_PATH, output_device_idx_fn, thread_name="PAIWakeSFX")
+
+
+def play_dev_mode_sfx(output_device_idx_fn: Callable[[], int | None] | None = None) -> None:
+    """Play the Cybernetic Crimson Dev Mode activation sound effect."""
+    _play_wav_async(_DEV_MODE_SOUND_PATH, output_device_idx_fn, thread_name="PAIDevModeSFX")
+
+
+def play_dev_mode_off_sfx(output_device_idx_fn: Callable[[], int | None] | None = None) -> None:
+    """Play the sound effect when Dev Mode deactivates back to standard HUD."""
+    _play_wav_async(_DEV_MODE_OFF_SOUND_PATH, output_device_idx_fn, thread_name="PAIDevModeOffSFX")
+
+
+def start_face_scan_sfx(
+    output_device_idx_fn: Callable[[], int | None] | None = None,
+    pause_s: float = 0.22,
+) -> Callable[[], None]:
+    """Continuously pulse the 3D face scan sound effect until stop() is called."""
+    global _ACTIVE_SCAN_STOP
+    stop_ev = threading.Event()
+    with _SCAN_LOCK:
+        if _ACTIVE_SCAN_STOP is not None:
+            _ACTIVE_SCAN_STOP.set()
+        _ACTIVE_SCAN_STOP = stop_ev
+
+    def _worker() -> None:
+        try:
+            import sounddevice as sd
+
+            arr, sr = _load_wav_cached(_FACE_SCAN_SOUND_PATH)
+            chunk = max(1, int(sr * 0.04))  # 40ms responsive slice
+            dev = output_device_idx_fn() if output_device_idx_fn else None
+
+            def _open_stream(d):
+                return sd.OutputStream(
+                    samplerate=sr,
+                    channels=arr.shape[1],
+                    dtype="float32",
+                    device=d,
+                )
+
+            try:
+                stream = _open_stream(dev)
+            except Exception:
+                if dev is not None:
+                    stream = _open_stream(None)
+                else:
+                    raise
+
+            with stream:
+                while not stop_ev.is_set():
+                    for start in range(0, len(arr), chunk):
+                        if stop_ev.is_set():
+                            break
+                        stream.write(arr[start : start + chunk])
+                    if stop_ev.is_set():
+                        break
+                    if pause_s > 0:
+                        stop_ev.wait(pause_s)
+        except Exception as e:
+            print(f"[SFX] Face scan SFX note: {e}")
+
+    threading.Thread(target=_worker, daemon=True, name="PAIFaceScanSFX").start()
+
+    def _stop() -> None:
+        stop_ev.set()
+
+    return _stop
 
 
 # Compatibility aliases

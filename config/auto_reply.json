@@ -1,0 +1,44 @@
+{
+  "enabled": true,
+  "quiet_hours": {
+    "enabled": false,
+    "start": "23:00",
+    "end": "07:00"
+  },
+  "gmail": {
+    "poll_seconds": 90,
+    "label_after_reply": "PAI/replied",
+    "query": "is:unread in:inbox newer_than:1d",
+    "max_thread_messages": 5
+  },
+  "whatsapp": {
+    "route": "desktop-whatsapp-web",
+    "browser_profile": "pai-whatsapp",
+    "poll_seconds": 5,
+    "groups": "notify-only",
+    "human_delay_min_s": 0.6,
+    "human_delay_max_s": 1.4
+  },
+  "allowlist": [
+    {
+      "channel": "whatsapp",
+      "contact": "all",
+      "persona": "pai"
+    }
+  ],
+  "draft_keywords": [
+    "otp",
+    "one time password",
+    "one-time password",
+    "password",
+    "verification code",
+    "security code",
+    "passcode",
+    "pin",
+    "cvv",
+    "payment link",
+    "bank details",
+    "account number",
+    "reset your password"
+  ]
+}

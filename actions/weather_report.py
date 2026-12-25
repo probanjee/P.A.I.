@@ -324,7 +324,14 @@ def weather_action(
     msg = _format_spoken_summary(place, when, weather_data)
     _log(msg, player)
 
-    if player and hasattr(player, "show_content"):
+    if player and hasattr(player, "update_intel_weather"):
+        try:
+            from core import intel_feed as _feed
+            snap = _feed.build_weather_snapshot(place, weather_data)
+            player.update_intel_weather(snap, open_dashboard=True)
+        except Exception:
+            pass
+    elif player and hasattr(player, "show_content"):
         try:
             card = _format_card(place, weather_data, loc_meta)
             player.show_content(f"WEATHER — {place.upper()}", card)

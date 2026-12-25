@@ -121,6 +121,7 @@ from core                      import autonomous_mind
 from core.emotion              import EmotionEngine, infer_emotion_from_text
 from core.ollama_offline      import OllamaOfflineEngine
 from core                      import dev_mode as _dev_mode
+from core                      import name_guard as _name_guard
 from core                      import startup_sfx
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
@@ -753,10 +754,119 @@ class PaiLive:
         self.ui.on_security_delete_user     = self._security_delete_user
         self.ui.on_security_clear_creator   = self._security_clear_creator
         self.ui.on_security_save_profile    = self._security_save_profile
+
+        # ── Live Intelligence Dashboard & One-by-One News Playback ─────────
+        self._intel_playing_idx = 0
+        self._intel_active_turn = False
+        self._intel_gen = 0
+        self.ui.on_intel_play_item = self._on_intel_play_item
+        self.ui.on_intel_play_clip = self._on_intel_play_clip
+        self.ui.on_intel_stop      = self._on_intel_stop
+        self.ui.on_intel_refresh   = self._on_intel_refresh
+
         threading.Thread(
             target=self._voice_bio_worker, daemon=True, name="VoiceBioWorker"
         ).start()
         self._sync_security_ui()
+
+    def _on_intel_play_item(self, item: dict) -> None:
+        """Read/present one chosen dashboard story aloud by PAI (zero raw links)."""
+        from core import intel_feed as _feed
+        if not isinstance(item, dict) or not item.get("title"):
+            return
+        if self._wake_enabled and not self._awake:
+            self.wake(reason="intel dashboard selection")
+
+        idx = int(item.get("index") or 0)
+        self._intel_gen += 1
+        self._intel_playing_idx = idx
+        self._intel_active_turn = True
+
+        title = _feed.clean_inline_text(str(item.get("title") or ""), 150)
+        snippet = _feed.clean_inline_text(str(item.get("snippet") or ""), 280)
+        cat = str(item.get("category") or "news").upper()
+        src = str(item.get("source") or "WIRE")
+
+        prompt = (
+            f"[INTEL STORY #{idx}] Present ONLY this chosen story concisely in 2 natural sentences "
+            "addressed to the user (never read URLs or links aloud):\n"
+            f"Category: {cat} | Source: {src} | Headline: {title} | Summary: {snippet}"
+        )
+
+        if self.session and self._loop and self._loop.is_running():
+            async def _dispatch():
+                try:
+                    await self.session.send_client_content(
+                        turns={"role": "user", "parts": [{"text": prompt}]},
+                        turn_complete=True,
+                    )
+                except Exception as e:
+                    print(f"[Intel] Send briefing error: {e}")
+                    self._intel_active_turn = False
+                    self.ui.set_intel_playing_state(idx, False)
+            asyncio.run_coroutine_threadsafe(_dispatch(), self._loop)
+        else:
+            def _offline_speak():
+                try:
+                    self.plugin_say(f"Number {idx}. {title}. {snippet}")
+                finally:
+                    self._on_intel_turn_done()
+            threading.Thread(target=_offline_speak, daemon=True, name="IntelSpeak").start()
+
+    def _on_intel_play_clip(self, item: dict) -> None:
+        """Open a short news clip inside PAI's holographic video widget."""
+        target = str(item.get("clip_query") or item.get("title") or "").strip()
+        if not target:
+            return
+        self.ui.write_log(f"SYS: Loading video clip — {target[:70]}")
+        def _launch():
+            try:
+                from actions import video_player
+                res = video_player.video_player({"action": "play", "target": target}, player=self.ui)
+                if res:
+                    self.ui.write_log(f"PAI: {res}")
+            except Exception as e:
+                self.ui.write_log(f"SYS: Clip playback unavailable — {e}")
+        threading.Thread(target=_launch, daemon=True, name="IntelClipLaunch").start()
+
+    def _on_intel_stop(self) -> None:
+        self._intel_gen += 1
+        self._intel_active_turn = False
+        self._intel_playing_idx = 0
+        self.ui.set_intel_playing_state(0, False)
+        try:
+            self.interrupt()
+        except Exception:
+            pass
+
+    def _on_intel_refresh(self) -> None:
+        def _pull():
+            try:
+                from core import intel_feed as _feed
+                self.ui.write_log("SYS: Refreshing live intelligence feeds...")
+                bundle = _feed.fetch_dashboard_bundle()
+                self.ui.show_intel_bundle(bundle, topic="LIVE INTEL TELEMETRY")
+            except Exception as e:
+                self.ui.write_log(f"SYS: Intel refresh failed — {e}")
+        threading.Thread(target=_pull, daemon=True, name="IntelRefresh").start()
+
+    def _on_intel_turn_done(self) -> None:
+        if not self._intel_active_turn:
+            return
+        self._intel_active_turn = False
+        gen = self._intel_gen
+        played = self._intel_playing_idx
+        self.ui.set_intel_playing_state(played, False)
+        try:
+            st = self.ui.get_intel_state()
+            if st.get("auto_advance") and st.get("visible"):
+                def _next_step():
+                    time.sleep(1.0)
+                    if gen == self._intel_gen and self.ui.get_intel_state().get("auto_advance"):
+                        self.ui.control_intel_dashboard({"action": "next_item"})
+                threading.Thread(target=_next_step, daemon=True, name="IntelAutoNext").start()
+        except Exception:
+            pass
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -766,6 +876,8 @@ class PaiLive:
             return
         name = (tool_name or "").strip().lower()
         if name in ("save_memory", "recall_memory", "close_camera", "shutdown_pai"):
+            return
+        if name == "dev_mode" and str((args or {}).get("action") or "").strip().lower() in ("enable", "disable"):
             return
         if name == "autonomous_think":
             act = str((args or {}).get("action") or "think").strip().lower()
@@ -853,6 +965,7 @@ class PaiLive:
                             "SYS: Creator wake denied — 3D face did not match Creator. "
                             "Normal users say 'Hey Prosenjit'."
                         )
+                        self._check_and_handle_name_violation(phrase or "Hey PAI")
                         return
                     self._finish_creator_wake(
                         phrase=phrase,
@@ -1170,6 +1283,7 @@ class PaiLive:
             self.ui.set_camera_scan_mode(True, "🔍 3D FACE SECURITY SCAN — Look at the camera")
 
             cap = None
+            stop_scan_sfx = lambda: None
             matched_info = {"matched": False, "role": "unknown", "name": "Unknown", "score": 0.0}
             liveness_ok = False
             prev_gray = None
@@ -1190,6 +1304,11 @@ class PaiLive:
                         self._security.apply_face_result(False, "none", "No Camera", 0.0, False)
                         self._sync_security_ui()
                     return self._security.mode
+
+                if not getattr(self.ui, "muted", False):
+                    stop_scan_sfx = startup_sfx.start_face_scan_sfx(
+                        lambda: audio_devices.resolve(get_output_device(), "output")
+                    )
 
                 for _ in range(5):
                     cap.read()
@@ -1260,6 +1379,7 @@ class PaiLive:
                 if preserve_on_fail:
                     return self._security.mode
             finally:
+                stop_scan_sfx()
                 if cap is not None:
                     try:
                         cap.release()
@@ -1309,9 +1429,12 @@ class PaiLive:
                     f"{matched_info['score']:.0%}) — lower-priority tasks enabled."
                 )
             elif mode == "locked":
-                self.ui.write_log(
-                    "SYS: Access locked — unrecognized or missing 3D face. Click RETRY 3D FACE SCAN."
-                )
+                if _name_guard.get_active_lockout():
+                    self._announce_lockout_if_active()
+                else:
+                    self.ui.write_log(
+                        "SYS: Access locked — unrecognized or missing 3D face. Click RETRY 3D FACE SCAN."
+                    )
             return mode
 
     def _trigger_face_rescan(self) -> None:
@@ -1341,6 +1464,7 @@ class PaiLive:
             self.ui.stop_camera_stream()
             time.sleep(0.2)
             cap = None
+            stop_scan_sfx = lambda: None
             samples: list[list[float]] = []
             target = 8
             try:
@@ -1351,6 +1475,10 @@ class PaiLive:
                     cap = cv2.VideoCapture(0)
                 if not cap.isOpened():
                     return False, "Could not open camera."
+                if not getattr(self.ui, "muted", False):
+                    stop_scan_sfx = startup_sfx.start_face_scan_sfx(
+                        lambda: audio_devices.resolve(get_output_device(), "output")
+                    )
                 for _ in range(5):
                     cap.read()
 
@@ -1385,6 +1513,7 @@ class PaiLive:
             except Exception as e:
                 return False, f"3D face capture failed: {e}"
             finally:
+                stop_scan_sfx()
                 if cap is not None:
                     try:
                         cap.release()
@@ -1682,7 +1811,94 @@ class PaiLive:
 
         return False
 
+    def _speak_guard_aloud(self, text: str) -> None:
+        """Speak cold reprimands or lockout warnings synchronously using local TTS / SAPI."""
+        msg = (text or "").strip()
+        if not msg or getattr(self.ui, "muted", False):
+            return
+        try:
+            from core import tts as _tts
+            cfg = {}
+            try:
+                cfg = json.loads(API_CONFIG_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+            player = _tts.create_tts_player(cfg)
+            player._engine.speak(msg)
+            return
+        except Exception as e:
+            print(f"[NameGuard] Local TTS note: {e}")
+
+        # Windows SAPI offline fallback so cold warnings still play reliably
+        if _platform.system() == "Windows":
+            try:
+                safe = msg.replace("'", "''")
+                ps = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    "$s.Rate = 0; "
+                    f"$s.Speak('{safe}')"
+                )
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                    capture_output=True,
+                    timeout=18,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+
+    def _announce_lockout_if_active(self) -> None:
+        lock_info = _name_guard.get_active_lockout()
+        if not lock_info:
+            return
+        warn = _name_guard.build_reopen_lockout_warning(lock_info)
+        self._emotion_engine.set("frustrated", 1.0, reason="prior_violation_lockout", hold_secs=60.0)
+        self.ui.set_emotion("frustrated", 1.0, "prior_violation_lockout")
+        self.ui.write_log(
+            f"SYS: 🔒 [SECURITY LOCKOUT] Violation by '{lock_info.get('user_name', 'Guest')}' "
+            f"({lock_info.get('reason', 'disrespect')}) — only Prosun Banerjee can unlock."
+        )
+        asst = getattr(self, "_asst_name", "Prosenjit")
+        self.ui.write_log(f"{asst}: {warn}")
+        threading.Thread(
+            target=self._speak_guard_aloud,
+            args=(warn,),
+            daemon=True,
+            name="LockoutWarnSpeak",
+        ).start()
+
+    def _check_and_handle_name_violation(self, text: str) -> bool:
+        """Enforce Creator-exclusive naming & cold shutdown when non-Creators misname PAI."""
+        violation = _name_guard.check_violation(text, self._security.snapshot())
+        if violation is None:
+            return False
+
+        def _save_sync():
+            if self._loop and self._loop.is_running():
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(self._save_session_summary(), self._loop)
+                    fut.result(timeout=2.0)
+                except Exception:
+                    pass
+
+        _name_guard.execute_violation_protocol(
+            violation,
+            asst_name=getattr(self, "_asst_name", "Prosenjit"),
+            on_emotion=lambda em, it, rsn: (
+                self._emotion_engine.set(em, it, reason=rsn, hold_secs=30.0),
+                self.ui.set_emotion(em, it, rsn),
+            ),
+            on_log=self.ui.write_log,
+            on_interrupt=self.interrupt,
+            on_speak=self._speak_guard_aloud,
+            save_summary_fn=_save_sync,
+        )
+        return True
+
     def _on_text_command(self, text: str):
+        if self._check_and_handle_name_violation(text):
+            return
         if self._maybe_handle_dev_mode_phrase(text):
             return
         if not self._loop or not self.session:
@@ -2237,14 +2453,32 @@ class PaiLive:
                         "response": None, "session_memory": None}
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
-                # web_search: mirror results to the on-screen content panel
+                # web_search: route news to Interactive Live Intel Dashboard (no links!),
+                # and sanitize any URLs before showing general search text.
                 if (name == "web_search" and r
                         and not r.startswith("No results")
                         and not r.startswith("Search failed")):
-                    _mode  = args.get("mode", "search")
+                    _mode  = str(args.get("mode", "search")).lower().strip()
                     _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
-                    self.ui.show_content(_label, r)
+                    if _mode == "news":
+                        _cat = "general"
+                        _ql = (_query or "").lower()
+                        if any(k in _ql for k in ("tech", "ai", "cyber", "software", "chip")):
+                            _cat = "technology"
+                        elif any(k in _ql for k in ("politic", "election", "gov", "summit", "war")):
+                            _cat = "politics"
+                        elif any(k in _ql for k in ("earthquake", "flood", "cyclone", "disaster")):
+                            _cat = "disaster"
+                        self.ui.show_intel_news(
+                            r,
+                            title=_query or "LIVE NEWS",
+                            category=_cat,
+                            enrich_async=True,
+                        )
+                    else:
+                        from core import intel_feed as _feed
+                        _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
+                        self.ui.show_content(_label, _feed.strip_urls(r))
 
             else:
                 if self._plugin_registry.has(name):
@@ -2542,6 +2776,9 @@ class PaiLive:
                             # flag and skip all further processing for that turn.
                             if self._interrupted:
                                 self._interrupted = False
+                                self._intel_active_turn = False
+                                self._intel_gen += 1
+                                self.ui.set_intel_playing_state(0, False)
                                 in_buf  = []
                                 out_buf = []
                                 self._visemes.reset()
@@ -2552,6 +2789,11 @@ class PaiLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                if self._check_and_handle_name_violation(full_in):
+                                    in_buf = []
+                                    out_buf = []
+                                    self._visemes.reset()
+                                    continue
                                 self._maybe_handle_dev_mode_phrase(full_in)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
@@ -2588,6 +2830,9 @@ class PaiLive:
                                     await asyncio.sleep(2.0)
                                     self.ui.stop_camera_stream()
                                 asyncio.create_task(_cam_close())
+
+                            if self._intel_active_turn:
+                                self._on_intel_turn_done()
 
                     if response.tool_call:
                         fn_responses = []
@@ -2890,13 +3135,22 @@ class PaiLive:
                     ("No news found", "Search failed", "Please provide")
                 )
                 if not failed:
-                    # Show on UI content panel immediately
-                    self.ui.show_content("NEWS — top world news today", news_text)
+                    # Show clean interactive multi-format Live Intelligence Dashboard (no raw URLs)
+                    self.ui.show_intel_news(
+                        news_text,
+                        title="TOP WORLD NEWS TODAY",
+                        category="general",
+                        enrich_async=True,
+                    )
+                    from core import intel_feed as _feed
+                    clean_news = _feed.strip_urls(news_text)
 
                     p2 = (
-                        f"[BRIEFING] Here are today's top news headlines:\n{news_text}\n\n"
-                        "Pick ONE headline, summarise it in one sentence, then say the full list "
-                        f"is displayed on screen. Do not call any tools.{lang_str}"
+                        f"[BRIEFING] Here are today's top news headlines:\n{clean_news}\n\n"
+                        "All stories are displayed in your clean interactive News Dashboard (with zero raw links, "
+                        "multiple formats including headlines, newspaper cards, video clips, weather forecasts, and disaster alerts). "
+                        "Pick ONE headline, summarise it in one sentence without any URLs, then tell the user they can click any "
+                        f"story or say its number to hear them one by one. Do not call any tools.{lang_str}"
                     )
                 else:
                     self.ui.write_log(
@@ -3155,9 +3409,10 @@ class PaiLive:
         # trim is invisible without a way to say so. Both are bound once here
         # rather than passed down through every action signature.
         confirm_gate.bind(
-            show = self.ui.show_confirm,
-            hide = self.ui.hide_confirm,
-            log  = self.ui.write_log,
+            show       = self.ui.show_confirm,
+            hide       = self.ui.hide_confirm,
+            log        = self.ui.write_log,
+            show_draft = self.ui.show_draft_confirm,
         )
         set_trim_notifier(self.ui.write_log)
 
@@ -3208,6 +3463,8 @@ class PaiLive:
         # ── Startup Biometric Camera Check ───────────────────────────────────
         # Always open the camera FIRST on launch when profiles are enrolled so
         # PAI verifies Creator vs Normal User before starting the live session.
+        if _name_guard.get_active_lockout():
+            self._announce_lockout_if_active()
         if self._security.mode == "locked":
             self.ui.set_state("THINKING")
             self.ui.write_log("SYS: Startup security — opening camera for 3D face scan...")

@@ -13,29 +13,32 @@ EMOTIONS: tuple[str, ...] = (
     "concerned",
     "excited",
     "playful",
+    "frustrated",
 )
 
 # (brow_offset, lid_offset, lip_wide_offset, sway_mult, smile_curve, head_roll)
 _EXPRESSION_MAP: dict[str, tuple[float, float, float, float, float, float]] = {
-    "calm":      (0.00,  0.00,  0.00, 1.00,  0.00,  0.000),
-    "happy":     (0.32,  0.04,  0.52, 1.18,  0.52,  0.025),
-    "curious":   (0.46,  0.12,  0.06, 1.12,  0.12,  0.068),
-    "focused":   (-0.28, -0.06, -0.08, 0.86, -0.04, -0.015),
-    "concerned": (-0.36, -0.04, -0.26, 0.80, -0.44, -0.042),
-    "excited":   (0.54,  0.16,  0.42, 1.36,  0.48,  0.032),
-    "playful":   (0.28,  0.02,  0.40, 1.24,  0.44, -0.052),
+    "calm":       (0.00,  0.00,  0.00, 1.00,  0.00,  0.000),
+    "happy":      (0.32,  0.04,  0.52, 1.18,  0.52,  0.025),
+    "curious":    (0.46,  0.12,  0.06, 1.12,  0.12,  0.068),
+    "focused":    (-0.28, -0.06, -0.08, 0.86, -0.04, -0.015),
+    "concerned":  (-0.36, -0.04, -0.26, 0.80, -0.44, -0.042),
+    "excited":    (0.54,  0.16,  0.42, 1.36,  0.48,  0.032),
+    "playful":    (0.28,  0.02,  0.40, 1.24,  0.44, -0.052),
+    "frustrated": (-0.62, -0.22, -0.18, 0.72, -0.68, -0.055),
 }
 
 # Reactor Orb kinetic + optical accent shifts per emotion
 # (spin_mult, energy_boost, flow_boost, accent_rgb, tint_mix)
 _ORB_EMO_MAP: dict[str, tuple[float, float, float, tuple[int, int, int], float]] = {
-    "calm":      (1.00, 0.00, 0.00, (0, 212, 255),   0.00),
-    "happy":     (1.18, 0.16, 0.18, (255, 222, 104), 0.34),
-    "curious":   (1.22, 0.14, 0.22, (92, 255, 232),  0.40),
-    "focused":   (0.88, 0.10, 0.06, (222, 246, 255), 0.28),
-    "concerned": (0.68, -0.08, -0.05, (255, 112, 68), 0.56),
-    "excited":   (1.48, 0.28, 0.36, (255, 236, 132), 0.44),
-    "playful":   (1.30, 0.18, 0.26, (255, 146, 212), 0.42),
+    "calm":       (1.00, 0.00, 0.00, (0, 212, 255),   0.00),
+    "happy":      (1.18, 0.16, 0.18, (255, 222, 104), 0.34),
+    "curious":    (1.22, 0.14, 0.22, (92, 255, 232),  0.40),
+    "focused":    (0.88, 0.10, 0.06, (222, 246, 255), 0.28),
+    "concerned":  (0.68, -0.08, -0.05, (255, 112, 68), 0.56),
+    "excited":    (1.48, 0.28, 0.36, (255, 236, 132), 0.44),
+    "playful":    (1.30, 0.18, 0.26, (255, 146, 212), 0.42),
+    "frustrated": (1.26, 0.22, 0.12, (255, 42, 68),   0.72),
 }
 
 
@@ -62,16 +65,31 @@ def infer_emotion_from_text(text: str) -> tuple[str, float]:
         return "calm", 0.5
 
     if any(k in t for k in (
+        "cannot tolerate", "disrespect", "shutting down the whole system",
+        "check yourself", "cut that cheap", "not jarvis", "knockoff",
+    )):
+        return "frustrated", 0.98
+    if any(k in t for k in (
         "error", "failed", "warning", "blocked", "careful", "sorry",
         "unfortunately", "crash", "risk", "problem", "worried", "tired",
         "stressed", "hurt", "sad", "bad news", "trouble", "broke",
     )):
         return "concerned", 0.86
     if any(k in t for k in (
+        "cannot tolerate", "disrespect", "shutting down the whole system",
+        "check yourself", "cut that cheap", "not jarvis", "knockoff",
+    )):
+        return "frustrated", 0.98
+    if any(k in t for k in (
         "awesome", "brilliant", "breakthrough", "nailed", "love that",
         "incredible", "let's go", "woohoo", "amazing", "fantastic", "wow",
     )):
         return "excited", 0.90
+    if any(k in t for k in (
+        "cannot tolerate", "disrespect", "shutting down the whole system",
+        "check yourself", "cut that cheap", "not jarvis", "knockoff",
+    )):
+        return "frustrated", 0.98
     if any(k in t for k in (
         "great", "glad", "happy", "wonderful", "success", "verified",
         "welcome", "good morning", "good evening", "pleasure", "lovely",
@@ -79,10 +97,20 @@ def infer_emotion_from_text(text: str) -> tuple[str, float]:
     )):
         return "happy", 0.82
     if any(k in t for k in (
+        "cannot tolerate", "disrespect", "shutting down the whole system",
+        "check yourself", "cut that cheap", "not jarvis", "knockoff",
+    )):
+        return "frustrated", 0.98
+    if any(k in t for k in (
         "wonder", "fascinating", "interesting", "curious", "what if",
         "intriguing", "let's explore", "investigat", "imagine if",
     )):
         return "curious", 0.82
+    if any(k in t for k in (
+        "cannot tolerate", "disrespect", "shutting down the whole system",
+        "check yourself", "cut that cheap", "not jarvis", "knockoff",
+    )):
+        return "frustrated", 0.98
     if any(k in t for k in (
         "analyz", "calculat", "compiling", "scanning", "debugging",
         "diagnos", "building", "inspecting", "working on",

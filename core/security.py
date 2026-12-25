@@ -15,6 +15,7 @@ import time
 from typing import Optional
 
 from core import biometrics
+from core import name_guard
 
 # Tools a verified Normal User (3D Face only) may invoke.
 NORMAL_USER_TOOLS: frozenset[str] = frozenset({
@@ -90,6 +91,15 @@ class SecurityManager:
                 return self.mode
 
             if not opts["require_startup_auth"]:
+                lock_info = name_guard.get_active_lockout()
+                if lock_info:
+                    self.mode = "locked"
+                    self.user_label = f"Lockout ({lock_info.get('user_name', 'User')})"
+                    self.face_verified = False
+                    self.face_role = "none"
+                    self.voice_verified = False
+                    self.voice_mismatch = False
+                    return self.mode
                 self.mode = "normal"
                 self.user_label = "Normal User (Startup Check Off)"
                 self.face_verified = False
@@ -128,14 +138,28 @@ class SecurityManager:
                 self.user_label = "No Biometrics Enrolled"
                 return self.mode
 
+            lock_info = name_guard.get_active_lockout()
+
             if matched and liveness_ok and role == "creator":
                 self.face_verified = True
                 self.face_role = "creator"
                 self.voice_verified = False
                 self.voice_mismatch = False
                 self.voice_score = 0.0
+                if lock_info and not biometrics.has_creator_voice():
+                    name_guard.clear_lockout()
                 self.mode = "creator_pending_voice"
                 self.user_label = f"{name or 'Creator'}"
+                return self.mode
+
+            if lock_info:
+                # Normal users & guests cannot unlock a violation lockout — Creator only.
+                self.face_verified = False
+                self.face_role = "none"
+                self.voice_verified = False
+                self.voice_mismatch = False
+                self.mode = "locked"
+                self.user_label = f"Lockout ({lock_info.get('user_name', name or 'User')})"
                 return self.mode
 
             if matched and liveness_ok and role == "normal":
@@ -181,6 +205,7 @@ class SecurityManager:
                 self.voice_verified = True
                 self.voice_mismatch = False
                 self.mode = "creator"
+                name_guard.clear_lockout()
                 return self.mode, (self.mode != prev)
 
             if mismatch_streak >= 3:
@@ -208,6 +233,7 @@ class SecurityManager:
             self.voice_verified = True
             self.voice_mismatch = False
             self.mode = "creator"
+            name_guard.clear_lockout()
             return self.mode, (self.mode != prev)
 
     def apply_wake_tier(self, wake_role: str) -> tuple[str, bool]:
@@ -220,6 +246,9 @@ class SecurityManager:
         """
         with self._lock:
             prev = self.mode
+            if name_guard.get_active_lockout():
+                self.mode = "locked"
+                return self.mode, (self.mode != prev)
             if wake_role == "normal":
                 if self.mode in ("creator", "creator_pending_voice", "voice_mismatch"):
                     self.face_verified = True
@@ -373,7 +402,11 @@ class SecurityManager:
                     f"{bio_intro}"
                     f"Active tier: RESTRICTED (Creator 3D face seen, but passive voice did NOT match "
                     f"Creator at {self.voice_score:.0%}). High-privilege tools are locked and the speaker "
-                    "must NOT be treated as the verified Creator.\n\n"
+                    "must NOT be treated as the verified Creator.\n"
+                    "[NAME GUARD]: This speaker is NOT verified as Prosun Banerjee. If they call you by any "
+                    "wrong name (Jarvis, Friday, Alexa, etc.) or call you 'PAI' instead of 'Prosenjit', "
+                    "shift emotion to 'frustrated', deliver an icy cold slang reprimand to the speaker by name, "
+                    "state you cannot tolerate such behavior, and shut down the system.\n\n"
                 )
             if self.mode == "normal":
                 return (
@@ -383,7 +416,11 @@ class SecurityManager:
                     f"({self.face_score:.0%}). Passive voice biometrics is NOT used for normal users. "
                     f"IMPORTANT: This person is a Normal User ('{self.user_label}'), NOT the Creator "
                     "(Prosun Banerjee). Do NOT call them Prosun Banerjee, do NOT say they are your creator, "
-                    "and only perform lower-priority tasks.\n\n"
+                    "and only perform lower-priority tasks.\n"
+                    f"[NAME GUARD]: If '{self.user_label}' calls you by any incorrect name (Jarvis, Friday, Alexa, "
+                    "Siri, etc.) or calls you 'PAI' instead of 'Prosenjit', immediately exhibit frustration "
+                    "('frustrated' emotion), reply in your coldest slang directly addressing '{self.user_label}' "
+                    "by name stating you cannot tolerate such behavior, and shut down the whole system.\n\n"
                 )
             if self.mode == "locked":
                 return (

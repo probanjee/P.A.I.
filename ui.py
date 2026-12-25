@@ -51,7 +51,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
@@ -78,6 +78,7 @@ from core.holo_widgets import (
     StarkArcGauge,
 )
 from core.holo_3d_viewer import HoloImageStudioWidget
+from core.holo_news_widget import HoloIntelDashboardWidget
 
 
 def _base_dir() -> Path:
@@ -2396,6 +2397,199 @@ class ConfirmBanner(_HudOverlay):
         no.setFocus()
 
 
+class DraftConfirmBanner(_HudOverlay):
+    """Non-forgeable HUD gate for outbound auto-reply drafts (Gmail & WhatsApp).
+
+    Displays incoming context, recipient, channel, persona, and the generated
+    reply draft with CONFIRM SEND / EDIT / CANCEL. Cancelled by default on
+    Enter or Escape; editing unlocks the draft box cleanly without altering
+    human-only approval guarantees.
+    """
+
+    answered = pyqtSignal(bool, str)
+
+    def __init__(self, payload: dict, parent=None):
+        super().__init__(parent)
+        self._payload = dict(payload or {})
+        self.setFixedWidth(580)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"DraftConfirmBanner {{ background: #040d14; border: 2px solid {C.PRI}; border-radius: 8px; }}"
+        )
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(10)
+
+        channel = str(self._payload.get("channel") or "MESSAGE").upper()
+        persona = str(self._payload.get("persona") or "").upper()
+        recipient = str(self._payload.get("recipient") or self._payload.get("to") or "(unknown)")
+        subject = str(self._payload.get("subject") or "").strip()
+        reason = str(self._payload.get("reason") or "Outbound reply requires human approval").strip()
+        timeout_s = int(float(self._payload.get("timeout_s") or 180))
+        incoming = str(
+            self._payload.get("incoming_text")
+            or self._payload.get("incoming")
+            or ""
+        ).strip()
+        draft = str(
+            self._payload.get("draft_text")
+            or self._payload.get("draft")
+            or ""
+        ).strip()
+
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(8)
+        title_lbl = QLabel(f"✉ OUTBOUND {channel} DRAFT APPROVAL")
+        title_lbl.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
+        title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        hdr_row.addWidget(title_lbl, stretch=1)
+
+        if persona:
+            p_badge = QLabel(f"PERSONA: {persona}")
+            p_badge.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+            p_badge.setStyleSheet(
+                f"color: {C.ACC2}; background: #141000; border: 1px solid {C.ACC2}; "
+                "border-radius: 3px; padding: 2px 6px;"
+            )
+            hdr_row.addWidget(p_badge)
+
+        t_badge = QLabel(f"AUTO-CANCEL {timeout_s}s")
+        t_badge.setFont(QFont("Courier New", 8))
+        t_badge.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        hdr_row.addWidget(t_badge)
+        outer.addLayout(hdr_row)
+
+        meta_lines = [f"TO: {recipient}"]
+        if subject:
+            meta_lines.append(f"SUBJECT: {subject}")
+        if reason:
+            meta_lines.append(f"GATE: {reason}")
+        meta_lbl = QLabel("\n".join(meta_lines))
+        meta_lbl.setFont(QFont("Courier New", 9))
+        meta_lbl.setWordWrap(True)
+        meta_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
+        outer.addWidget(meta_lbl)
+
+        if incoming:
+            inc_hdr = QLabel("INCOMING MESSAGE:")
+            inc_hdr.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+            inc_hdr.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+            outer.addWidget(inc_hdr)
+
+            inc_lbl = QLabel(incoming[:380] + ("…" if len(incoming) > 380 else ""))
+            inc_lbl.setFont(QFont("Courier New", 8))
+            inc_lbl.setWordWrap(True)
+            inc_lbl.setStyleSheet(
+                f"color: {C.TEXT_MED}; background: #010a10; border: 1px solid {C.BORDER}; "
+                "border-radius: 4px; padding: 6px 8px;"
+            )
+            outer.addWidget(inc_lbl)
+
+        draft_hdr_row = QHBoxLayout()
+        draft_hdr = QLabel("PROPOSED REPLY DRAFT:")
+        draft_hdr.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        draft_hdr.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+        draft_hdr_row.addWidget(draft_hdr, stretch=1)
+        self._mode_lbl = QLabel("LOCKED · CLICK EDIT TO MODIFY")
+        self._mode_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._mode_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        draft_hdr_row.addWidget(self._mode_lbl)
+        outer.addLayout(draft_hdr_row)
+
+        self._draft_edit = QPlainTextEdit()
+        self._draft_edit.setPlainText(draft)
+        self._draft_edit.setReadOnly(True)
+        self._draft_edit.setFixedHeight(124)
+        self._draft_edit.setFont(QFont("Courier New", 9))
+        self._apply_editor_style(editable=False)
+        outer.addWidget(self._draft_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+
+        self._send_btn = QPushButton("▸ CONFIRM SEND")
+        self._send_btn.setFixedHeight(32)
+        self._send_btn.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+        self._send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send_btn.setStyleSheet(
+            f"QPushButton {{ background: #002211; color: {C.GREEN}; border: 1px solid {C.GREEN}; "
+            "border-radius: 4px; padding: 0 14px; }} "
+            "QPushButton:hover {{ background: #00381c; }}"
+        )
+        self._send_btn.clicked.connect(self._on_send)
+
+        self._edit_btn = QPushButton("✎ EDIT")
+        self._edit_btn.setFixedHeight(32)
+        self._edit_btn.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+        self._edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._edit_btn.setStyleSheet(
+            f"QPushButton {{ background: #011420; color: {C.PRI}; border: 1px solid {C.PRI}; "
+            "border-radius: 4px; padding: 0 14px; }} "
+            "QPushButton:hover {{ background: #022436; }}"
+        )
+        self._edit_btn.clicked.connect(self._toggle_edit)
+
+        self._cancel_btn = QPushButton("✕ CANCEL")
+        self._cancel_btn.setFixedHeight(32)
+        self._cancel_btn.setFont(QFont("Courier New", 9, QFont.Weight.Bold))
+        self._cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cancel_btn.setStyleSheet(
+            f"QPushButton {{ background: #1a060a; color: {C.RED}; border: 1px solid {C.RED}; "
+            "border-radius: 4px; padding: 0 14px; }} "
+            "QPushButton:hover {{ background: #2c0a12; }}"
+        )
+        self._cancel_btn.clicked.connect(self._on_cancel)
+
+        btn_row.addWidget(self._send_btn)
+        btn_row.addWidget(self._edit_btn)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self._cancel_btn)
+        outer.addLayout(btn_row)
+
+        self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_shortcut.activated.connect(self._on_cancel)
+
+        # Safe default: CANCEL holds focus so hitting Enter accidentally aborts.
+        self._cancel_btn.setDefault(True)
+        self._cancel_btn.setFocus()
+        self.adjustSize()
+
+    def _apply_editor_style(self, editable: bool) -> None:
+        border = C.PRI if editable else C.BORDER_B
+        bg = "#031622" if editable else "#010d14"
+        self._draft_edit.setStyleSheet(
+            f"QPlainTextEdit {{ background: {bg}; color: {C.WHITE}; border: 1px solid {border}; "
+            "border-radius: 4px; padding: 6px; }}"
+        )
+
+    def _toggle_edit(self) -> None:
+        now_editable = self._draft_edit.isReadOnly()
+        self._draft_edit.setReadOnly(not now_editable)
+        self._apply_editor_style(now_editable)
+        if now_editable:
+            self._mode_lbl.setText("EDITING ACTIVE")
+            self._mode_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+            self._edit_btn.setText("✓ DONE EDITING")
+            self._draft_edit.setFocus()
+        else:
+            self._mode_lbl.setText("LOCKED · READY TO SEND")
+            self._mode_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+            self._edit_btn.setText("✎ EDIT")
+            self._send_btn.setFocus()
+
+    def _on_send(self) -> None:
+        text = self._draft_edit.toPlainText().strip()
+        if not text:
+            # Never permit approving an empty message; cancel cleanly instead.
+            self._on_cancel()
+            return
+        self.answered.emit(True, text)
+
+    def _on_cancel(self) -> None:
+        self.answered.emit(False, "")
+
+
 class AudioDeviceOverlay(_HudOverlay):
     """Choose which microphone PAI listens to and which speakers it uses.
 
@@ -3794,8 +3988,9 @@ class MainWindow(QMainWindow):
     _video_close_sig = pyqtSignal()
     _video_mute_sig  = pyqtSignal(bool)
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
-    _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
-    _confirm_hide_sig = pyqtSignal()
+    _confirm_sig       = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
+    _draft_confirm_sig = pyqtSignal(dict)       # outbound reply draft approval gate
+    _confirm_hide_sig  = pyqtSignal()
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
@@ -3812,6 +4007,10 @@ class MainWindow(QMainWindow):
     _holo_gest_sig  = pyqtSignal(bool)
     _holo_tf_sig    = pyqtSignal(object)                    # dict{zoom,explode,yaw,pitch}
     _emotion_sig    = pyqtSignal(str, float, str)           # (emotion, intensity, reason)
+    _intel_bundle_sig = pyqtSignal(dict, str)               # (bundle_dict, topic)
+    _intel_weather_sig = pyqtSignal(dict, bool)             # (weather_dict, open_dashboard)
+    _intel_ctrl_sig = pyqtSignal(dict)                      # command dict for HoloIntelDashboardWidget
+    _intel_play_state_sig = pyqtSignal(int, bool)           # (index, is_playing)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -4158,6 +4357,20 @@ class MainWindow(QMainWindow):
             logger_cb=lambda m: self._log_sig.emit(m),
         )
 
+        # Floating Holographic Multi-Widget Intelligence & News Dashboard
+        self.on_intel_play_item = None
+        self.on_intel_play_clip = None
+        self.on_intel_stop = None
+        self.on_intel_refresh = None
+        self._intel_state_lock = threading.Lock()
+        self._intel_state_cache: dict = {}
+        self._intel_items_cache: list = []
+        self._intel_widget = HoloIntelDashboardWidget(palette_fn=_pal_fn, parent=cw)
+        self._intel_widget.play_item_requested.connect(self._dispatch_intel_play_item)
+        self._intel_widget.play_clip_requested.connect(self._dispatch_intel_play_clip)
+        self._intel_widget.stop_playback_requested.connect(self._dispatch_intel_stop)
+        self._intel_widget.refresh_requested.connect(self._dispatch_intel_refresh)
+
         # Animated holographic User Verification Identity Card pop-up
         self._id_card = HoloIdentityCard(palette_fn=_pal_fn, parent=cw)
 
@@ -4211,6 +4424,7 @@ class MainWindow(QMainWindow):
             self._file_widget,
             self._holo_video,
             self._holo_studio,
+            self._intel_widget,
         ]
         self._holo_laid_out = False
         self._sync_hud_radial_meta()
@@ -4237,6 +4451,7 @@ class MainWindow(QMainWindow):
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
+        self._draft_confirm_sig.connect(self._show_draft_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
@@ -4261,6 +4476,10 @@ class MainWindow(QMainWindow):
         self._holo_gest_sig.connect(lambda en: self._holo_studio.set_gestures(en))
         self._holo_tf_sig.connect(self._on_holo_studio_transform)
         self._emotion_sig.connect(self._apply_emotion)
+        self._intel_bundle_sig.connect(self._show_intel_bundle)
+        self._intel_weather_sig.connect(self._update_intel_weather)
+        self._intel_ctrl_sig.connect(self._apply_intel_ctrl)
+        self._intel_play_state_sig.connect(self._apply_intel_play_state)
         self._dev_mode_active = False
         self._pre_dev_accent: str | None = None
         self._cam_stop = threading.Event()
@@ -4424,6 +4643,11 @@ class MainWindow(QMainWindow):
             self._holo_video.move((W - self._holo_video.width()) // 2, top_y + 24)
         if force and hasattr(self, "_holo_studio"):
             self._holo_studio.move((W - self._holo_studio.width()) // 2, max(top_y, (H - self._holo_studio.height()) // 2))
+        if force and hasattr(self, "_intel_widget"):
+            iw = min(840, max(560, W - 120))
+            ih = min(540, max(390, H - top_y - 76))
+            self._intel_widget.resize(iw, ih)
+            self._intel_widget.move((W - iw) // 2, max(top_y + 4, (H - ih - 40) // 2))
 
         if hasattr(self, "_cmd_bar"):
             cw_bar = min(370, max(240, W - 560))
@@ -5373,6 +5597,14 @@ class MainWindow(QMainWindow):
         sec_btn.clicked.connect(self._open_security_panel)
         lay.addWidget(sec_btn)
 
+        intel_btn = QPushButton("📰  LIVE INTEL DASHBOARD")
+        intel_btn.setFixedHeight(26)
+        intel_btn.setFont(QFont("Courier New", 7))
+        intel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        intel_btn.setStyleSheet(_BTN_STYLE_DIM)
+        intel_btn.clicked.connect(self._toggle_intel_from_drawer)
+        lay.addWidget(intel_btn)
+
         w.adjustSize()
         return w
 
@@ -5620,6 +5852,12 @@ class MainWindow(QMainWindow):
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""
         import time as _time
+        if str(title or "").upper().startswith(("NEWS", "SEARCH")):
+            try:
+                from core.intel_feed import strip_urls
+                text = strip_urls(text)
+            except Exception:
+                pass
         # The panel opens below the head, so the head looks down at it. It is a
         # tiny thing that answers "did that land?" before you read a word.
         self.hud.glance(0.0, -0.85, hold=1.3)
@@ -5635,6 +5873,130 @@ class MainWindow(QMainWindow):
             total = self._center_split.height()
             self._center_split.setSizes([max(total - 190, 120), 190, 0])
         QTimer.singleShot(0, lambda: self._layout_holo_widgets(force=False))
+
+    # ── Live Intelligence & Multi-Format News Dashboard Slots ────────────────
+
+    def _sync_intel_cache(self) -> None:
+        iw = getattr(self, "_intel_widget", None)
+        if iw is None:
+            return
+        with self._intel_state_lock:
+            self._intel_state_cache = iw.state_snapshot()
+            self._intel_items_cache = [dict(x) for x in iw._items]
+
+    def _toggle_intel_from_drawer(self) -> None:
+        self._quick_drawer.hide()
+        iw = getattr(self, "_intel_widget", None)
+        if iw is None:
+            return
+        if iw.isVisible():
+            iw.hide()
+            self._sync_intel_cache()
+            return
+        iw.show()
+        iw.raise_()
+        self._sync_intel_cache()
+        if not iw._items and self.on_intel_refresh:
+            self._dispatch_intel_refresh()
+
+    def _show_intel_bundle(self, bundle: dict, topic: str = "") -> None:
+        iw = getattr(self, "_intel_widget", None)
+        if iw is None:
+            return
+        iw.set_bundle(bundle, topic=topic)
+        if not iw.isVisible():
+            cw = self.centralWidget()
+            if cw is not None:
+                top_y = 68
+                W, H = cw.width(), cw.height()
+                iw.move((W - iw.width()) // 2, max(top_y + 4, (H - iw.height() - 40) // 2))
+            iw.show()
+        iw.raise_()
+        self._sync_intel_cache()
+
+    def _update_intel_weather(self, weather: dict, open_dashboard: bool = False) -> None:
+        iw = getattr(self, "_intel_widget", None)
+        if iw is None:
+            return
+        iw.set_weather(weather)
+        if open_dashboard:
+            iw.set_category("weather")
+            if not iw.isVisible():
+                cw = self.centralWidget()
+                if cw is not None:
+                    iw.move((cw.width() - iw.width()) // 2, max(72, (cw.height() - iw.height() - 40) // 2))
+                iw.show()
+            iw.raise_()
+        self._sync_intel_cache()
+
+    def _apply_intel_play_state(self, index: int, is_playing: bool) -> None:
+        iw = getattr(self, "_intel_widget", None)
+        if iw is not None:
+            iw.set_playing_state(index, is_playing)
+            self._sync_intel_cache()
+
+    def _apply_intel_ctrl(self, cmd: dict) -> None:
+        iw = getattr(self, "_intel_widget", None)
+        if iw is None or not isinstance(cmd, dict):
+            return
+        act = str(cmd.get("action") or "").lower()
+        if act == "close":
+            iw.hide()
+        elif act == "filter_category":
+            if cmd.get("category"):
+                iw.set_category(str(cmd["category"]))
+            iw.show()
+            iw.raise_()
+        elif act == "set_format":
+            if cmd.get("view_format"):
+                iw.set_view_format(str(cmd["view_format"]))
+            iw.show()
+            iw.raise_()
+        elif act == "stop_playback":
+            iw.set_playing_state(0, False)
+        elif act in ("play_item", "next_item", "prev_item"):
+            iw.show()
+            iw.raise_()
+            from_tool = bool(cmd.get("from_tool"))
+            if act == "next_item":
+                picked = iw.play_next() if not from_tool else iw.find_item(index=(iw._selected_index or 0) + 1)
+            elif act == "prev_item":
+                picked = iw.play_previous() if not from_tool else iw.find_item(index=max(1, (iw._selected_index or 2) - 1))
+            else:
+                picked = iw.play_by_index(index=cmd.get("item_index"), query=str(cmd.get("query") or "")) if not from_tool else iw.find_item(index=cmd.get("item_index"), query=str(cmd.get("query") or ""))
+            if from_tool and picked is not None:
+                iw.set_playing_state(int(picked.get("index") or 1), True)
+        self._sync_intel_cache()
+
+    def _dispatch_intel_play_item(self, item: dict) -> None:
+        self._sync_intel_cache()
+        if self.on_intel_play_item:
+            try:
+                self.on_intel_play_item(item)
+            except Exception as e:
+                self._log.append_log(f"ERR: News playback failed — {e}")
+
+    def _dispatch_intel_play_clip(self, item: dict) -> None:
+        if self.on_intel_play_clip:
+            try:
+                self.on_intel_play_clip(item)
+            except Exception as e:
+                self._log.append_log(f"ERR: Clip playback failed — {e}")
+
+    def _dispatch_intel_stop(self) -> None:
+        self._sync_intel_cache()
+        if self.on_intel_stop:
+            try:
+                self.on_intel_stop()
+            except Exception:
+                pass
+
+    def _dispatch_intel_refresh(self) -> None:
+        if self.on_intel_refresh:
+            try:
+                self.on_intel_refresh()
+            except Exception as e:
+                self._log.append_log(f"ERR: Feed refresh failed — {e}")
 
     # ── document review ──────────────────────────────────────────────────────
     # Rendered as rich text into the content panel that already exists, rather
@@ -6518,12 +6880,20 @@ class MainWindow(QMainWindow):
         self._centre_overlay(ov)
         self._confirm_overlay = ov
 
+    def _show_draft_confirm_banner(self, payload: dict):
+        self._hide_confirm_banner()
+        ov = DraftConfirmBanner(payload, parent=self.centralWidget())
+        ov.answered.connect(self._on_draft_confirm_answered)
+        self._centre_overlay(ov)
+        self._draft_confirm_overlay = ov
+
     def _hide_confirm_banner(self):
-        ov = getattr(self, "_confirm_overlay", None)
-        if ov is not None:
-            ov.hide()
-            ov.deleteLater()
-            self._confirm_overlay = None
+        for attr in ("_confirm_overlay", "_draft_confirm_overlay"):
+            ov = getattr(self, attr, None)
+            if ov is not None:
+                ov.hide()
+                ov.deleteLater()
+                setattr(self, attr, None)
 
     def _on_confirm_answered(self, accepted: bool):
         # Tear the banner down first: core.confirm.resolve() may be about to
@@ -6535,6 +6905,14 @@ class MainWindow(QMainWindow):
             resolve(bool(accepted))
         except Exception as e:
             self._log.append_log(f"ERR: Confirmation failed — {e}")
+
+    def _on_draft_confirm_answered(self, accepted: bool, edited_text: str):
+        self._hide_confirm_banner()
+        try:
+            from core.confirm import resolve
+            resolve(bool(accepted), edited_text=edited_text)
+        except Exception as e:
+            self._log.append_log(f"ERR: Draft confirmation failed — {e}")
 
     def _open_plugin_manager(self):
         plugins = self.get_plugins() if self.get_plugins else []
@@ -6762,6 +7140,17 @@ class MainWindow(QMainWindow):
                 self._orb_widget.dev_mode = False
                 self._orb_widget.update()
             self._dev_beacon.hide()
+        if not getattr(self.hud, "muted", False):
+            try:
+                from core import audio_devices, startup_sfx
+                from memory.config_manager import get_output_device
+                dev_fn = lambda: audio_devices.resolve(get_output_device(), "output")
+                if enabled:
+                    startup_sfx.play_dev_mode_sfx(dev_fn)
+                else:
+                    startup_sfx.play_dev_mode_off_sfx(dev_fn)
+            except Exception:
+                pass
         self._refresh_live_theme_widgets()
 
     def _apply_emotion(self, emotion: str, intensity: float, reason: str = "") -> None:
@@ -6975,6 +7364,10 @@ class PaiUI:
         """Thread-safe: raise the irreversible-action gate. Called from action
         handlers running in executor threads, so it goes through a signal."""
         self._win._confirm_sig.emit(str(title)[:120], str(detail)[:300])
+
+    def show_draft_confirm(self, payload: dict) -> None:
+        """Thread-safe: raise the editable outbound draft approval banner."""
+        self._win._draft_confirm_sig.emit(dict(payload or {}))
 
     def hide_confirm(self) -> None:
         """Thread-safe: take the gate down."""
@@ -7288,6 +7681,126 @@ class PaiUI:
     def apply_profile_theme(self, sex: str) -> None:
         """Thread-safe: switch UI accent automatically from verified profile gender."""
         self._win._theme_accent_sig.emit(accent_for_sex(sex))
+
+    @property
+    def on_intel_play_item(self):
+        return self._win.on_intel_play_item
+
+    @on_intel_play_item.setter
+    def on_intel_play_item(self, cb):
+        self._win.on_intel_play_item = cb
+
+    @property
+    def on_intel_play_clip(self):
+        return self._win.on_intel_play_clip
+
+    @on_intel_play_clip.setter
+    def on_intel_play_clip(self, cb):
+        self._win.on_intel_play_clip = cb
+
+    @property
+    def on_intel_stop(self):
+        return self._win.on_intel_stop
+
+    @on_intel_stop.setter
+    def on_intel_stop(self, cb):
+        self._win.on_intel_stop = cb
+
+    @property
+    def on_intel_refresh(self):
+        return self._win.on_intel_refresh
+
+    @on_intel_refresh.setter
+    def on_intel_refresh(self, cb):
+        self._win.on_intel_refresh = cb
+
+    def show_intel_bundle(self, bundle: dict, topic: str = "") -> None:
+        """Thread-safe: populate and reveal the Holographic Live Intelligence Dashboard."""
+        self._win._intel_bundle_sig.emit(dict(bundle or {}), str(topic or ""))
+
+    def show_intel_news(
+        self,
+        raw_text: str,
+        title: str = "LIVE INTEL",
+        category: str = "general",
+        enrich_async: bool = True,
+    ) -> None:
+        """Thread-safe: parse raw news text (stripping all URLs) into the dashboard."""
+        from core import intel_feed as _feed
+        items = _feed.parse_news_text(raw_text, default_category=category, topic=title)
+        _feed.reindex_items(items)
+        initial_bundle = {
+            "items": [it.to_dict() for it in items],
+            "clips": [
+                {
+                    "index": it.index,
+                    "category": it.category,
+                    "title": it.title,
+                    "snippet": it.snippet,
+                    "source": it.source,
+                    "published": "CLIP BRIEF",
+                    "severity": it.severity,
+                    "media_type": "clip",
+                    "duration": "VIDEO BRIEF",
+                    "clip_query": it.clip_query or it.title,
+                }
+                for it in items[:6]
+            ],
+            "alerts": [it.to_dict() for it in items if it.category == "disaster"][:4],
+        }
+        self._win._intel_bundle_sig.emit(initial_bundle, str(title or ""))
+        if enrich_async:
+            def _enrich():
+                try:
+                    full = _feed.fetch_dashboard_bundle(seed_items=items, seed_topic=title)
+                    self._win._intel_bundle_sig.emit(full, str(title or ""))
+                except Exception:
+                    pass
+            threading.Thread(target=_enrich, daemon=True, name="IntelEnrich").start()
+
+    def update_intel_weather(self, weather: dict, open_dashboard: bool = False) -> None:
+        """Thread-safe: update real-time weather & 3-day forecast strip in the dashboard."""
+        self._win._intel_weather_sig.emit(dict(weather or {}), bool(open_dashboard))
+
+    def set_intel_playing_state(self, index: int, is_playing: bool) -> None:
+        """Thread-safe: highlight which story card PAI is currently reading aloud."""
+        self._win._intel_play_state_sig.emit(int(index), bool(is_playing))
+
+    def get_intel_state(self) -> dict:
+        with self._win._intel_state_lock:
+            return dict(self._win._intel_state_cache or {})
+
+    def control_intel_dashboard(self, cmd: dict) -> dict | None:
+        """Thread-safe dashboard controller (filter, format, or pick item to play)."""
+        self._win._intel_ctrl_sig.emit(dict(cmd or {}))
+        act = str((cmd or {}).get("action") or "").lower()
+        if act not in ("play_item", "next_item", "prev_item"):
+            return None
+        with self._win._intel_state_lock:
+            items = list(self._win._intel_items_cache)
+            cur = int((self._win._intel_state_cache or {}).get("playing_index") or 1)
+        if not items:
+            return None
+        if act == "next_item":
+            idx = (cur % len(items)) + 1
+            return dict(items[idx - 1])
+        if act == "prev_item":
+            idx = len(items) if cur <= 1 else cur - 1
+            return dict(items[idx - 1])
+        target_idx = cmd.get("item_index")
+        if target_idx is not None:
+            t_i = int(target_idx)
+            for it in items:
+                if int(it.get("index") or 0) == t_i:
+                    return dict(it)
+            if 1 <= t_i <= len(items):
+                return dict(items[t_i - 1])
+        q = str(cmd.get("query") or "").strip().lower()
+        if q:
+            for it in items:
+                if q in f"{it.get('title', '')} {it.get('source', '')} {it.get('category', '')}".lower():
+                    return dict(it)
+        return dict(items[0])
 
     def start_speaking(self):
         self.set_state("SPEAKING")

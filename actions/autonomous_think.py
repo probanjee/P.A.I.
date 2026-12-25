@@ -50,7 +50,7 @@ TOOL = {
         "Use action='think' to reason autonomously from first principles, brainstorm, "
         "critique ideas, or form an independent opinion on anything; use action='set_emotion' "
         "to shift PAI's live facial expression and mood (calm, happy, curious, focused, "
-        "concerned, excited, playful); use action='recent_thoughts' to recall past self-reflections."
+        "concerned, excited, playful, frustrated); use action='recent_thoughts' to recall past self-reflections."
     ),
     "parameters": {
         "type": "OBJECT",

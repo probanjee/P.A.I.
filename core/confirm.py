@@ -1,36 +1,9 @@
 """
 core/confirm.py — a confirmation the model cannot forge.
 
-THE PROBLEM WITH THE OLD GATE
-    computer_settings guarded shutdown and restart like this:
-
-        confirmed = str(params.get("confirmed", "")).lower()
-        if confirmed not in ("yes", "true", "1", "confirm"):
-            return "Please confirm by calling again with confirmed=yes."
-
-    `confirmed` is a tool parameter, which means the *model* writes it. Nothing
-    stops it from sending confirmed=yes on the first call, and nothing checks
-    that a human was ever involved. It is a convention, not a gate — and its
-    coverage was two actions, so deleting files and switching off the WiFi the
-    assistant is talking over went through with no gate at all.
-
-THE DESIGN HERE
-    The confirmation token is issued by the *interface*, never by the model:
-
-      1. An action calls `request(...)` with a callable that does the real work.
-      2. This module hands the UI a banner with CONFIRM / CANCEL and returns
-         IMMEDIATELY with a sentence for the model to say out loud.
-      3. If — and only if — the user presses CONFIRM, the UI calls `resolve()`,
-         which runs the stored callable off the Qt thread.
-
-    Nothing blocks. The model keeps talking while the banner is up, so this
-    costs no latency at all; in fact it is cheaper than the old gate, which
-    burned two tool round trips (reject, then re-call) on every shutdown.
-
-WHAT BELONGS HERE AND WHAT DOES NOT
-    Only genuinely irreversible things. Anything that can be reversed should be
-    done at once and pushed onto core/undo.py instead — undo is faster than a
-    question, and an assistant that asks before every action is one nobody uses.
+Supports both binary CONFIRM / CANCEL confirmations (shutdown, restart, delete,
+Wi-Fi toggle) and editable outbound-reply draft approvals (CONFIRM SEND / EDIT /
+CANCEL) used by Gmail and WhatsApp auto-reply.
 """
 
 from __future__ import annotations
@@ -40,35 +13,41 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-# A pending confirmation is abandoned after this long. Chosen to outlast a
-# normal "hang on, let me look at the screen" pause without leaving a live
-# shutdown button sitting on the HUD for the rest of the day.
 TIMEOUT_SECONDS = 90.0
+DRAFT_TIMEOUT_SECONDS = 180.0
 
 
 @dataclass
 class _Pending:
-    key:     str
-    title:   str
-    detail:  str
-    run:     Callable[[], str]
-    at:      float
+    key: str
+    title: str
+    detail: str
+    run: Callable[[], str]
+    at: float
+    timeout_s: float = TIMEOUT_SECONDS
+    is_draft: bool = False
+    run_draft: Optional[Callable[[str], str]] = None
+    on_cancel: Optional[Callable[[str], None]] = None
+    timer: Optional[threading.Timer] = None
 
 
 _pending: Optional[_Pending] = None
 _lock = threading.Lock()
 
-# Set once at startup by main.py. Signature: (title, detail) -> None for show,
-# and () -> None for hide. Both are marshalled onto the Qt thread by the UI.
 _show_cb: Optional[Callable[[str, str], None]] = None
+_show_draft_cb: Optional[Callable[[dict], None]] = None
 _hide_cb: Optional[Callable[[], None]] = None
-_log_cb:  Optional[Callable[[str], None]] = None
+_log_cb: Optional[Callable[[str], None]] = None
 
 
-def bind(show, hide, log=None) -> None:
+def bind(show, hide, log=None, show_draft=None) -> None:
     """Wire this module to the HUD. Called once from main.py at startup."""
-    global _show_cb, _hide_cb, _log_cb
-    _show_cb, _hide_cb, _log_cb = show, hide, log
+    global _show_cb, _hide_cb, _log_cb, _show_draft_cb, _pending
+    with _lock:
+        if _pending and _pending.timer:
+            _pending.timer.cancel()
+        _pending = None
+    _show_cb, _hide_cb, _log_cb, _show_draft_cb = show, hide, log, show_draft
 
 
 def _log(msg: str) -> None:
@@ -80,22 +59,24 @@ def _log(msg: str) -> None:
 
 
 def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
-    """Park an irreversible action behind the on-screen gate.
-
-    Returns the sentence the tool should hand back to the model — phrased as an
-    instruction so the assistant asks the user out loud in their own language,
-    rather than reading an English string verbatim."""
+    """Park an irreversible action behind the on-screen CONFIRM / CANCEL gate."""
     global _pending
 
     if _show_cb is None:
-        # No interface bound (headless, or a very early call). Refuse rather
-        # than silently performing something irreversible.
-        return (f"I cannot confirm '{title}' right now because the interface is "
-                f"not available, so I have not done it.")
+        return (
+            f"I cannot confirm '{title}' right now because the interface is "
+            f"not available, so I have not done it."
+        )
 
     with _lock:
-        _pending = _Pending(key=key, title=title, detail=detail,
-                            run=run, at=time.monotonic())
+        _pending = _Pending(
+            key=key,
+            title=title,
+            detail=detail,
+            run=run,
+            at=time.monotonic(),
+            timeout_s=TIMEOUT_SECONDS,
+        )
 
     try:
         _show_cb(title, detail)
@@ -112,16 +93,113 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     )
 
 
-def resolve(accepted: bool) -> None:
-    """Called by the UI when the user presses CONFIRM or CANCEL.
+def request_draft(
+    key: str,
+    title: str,
+    channel: str,
+    recipient: str,
+    incoming_text: str,
+    draft_text: str,
+    run_draft: Callable[[str], str],
+    on_cancel: Optional[Callable[[str], None]] = None,
+    timeout_s: Optional[float] = None,
+) -> str:
+    """Park an outbound message draft behind the HUD CONFIRM SEND / EDIT / CANCEL gate."""
+    global _pending
 
-    Runs the stored callable on a worker thread — this is invoked from the Qt
-    thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
+    eff_timeout = DRAFT_TIMEOUT_SECONDS if timeout_s is None else float(timeout_s)
+
+    if _show_draft_cb is None and _show_cb is None:
+        if on_cancel:
+            try:
+                on_cancel("no_ui")
+            except Exception:
+                pass
+        return (
+            f"I cannot send the {channel} reply to {recipient} because the HUD "
+            f"confirmation interface is unavailable. Nothing was sent."
+        )
+
+    payload = {
+        "key": key,
+        "title": title,
+        "channel": channel,
+        "recipient": recipient,
+        "incoming": incoming_text,
+        "draft": draft_text,
+        "timeout_s": eff_timeout,
+    }
+    new_pending = _Pending(
+        key=key,
+        title=title,
+        detail=f"[{channel.upper()}] To: {recipient}\nIncoming: {incoming_text[:180]}\n\nDraft: {draft_text}",
+        run=lambda: run_draft(draft_text),
+        at=time.monotonic(),
+        timeout_s=eff_timeout,
+        is_draft=True,
+        run_draft=run_draft,
+        on_cancel=on_cancel,
+    )
+
+    def _auto_expire() -> None:
+        global _pending
+        with _lock:
+            if _pending is not new_pending:
+                return
+            _pending = None
+        if _hide_cb:
+            try:
+                _hide_cb()
+            except Exception:
+                pass
+        _log(f"SYS: Confirmation expired (auto-cancelled) — {new_pending.title}")
+        if new_pending.on_cancel:
+            try:
+                new_pending.on_cancel("expired")
+            except Exception:
+                pass
+
+    tmr = threading.Timer(max(0.01, eff_timeout), _auto_expire)
+    tmr.daemon = True
+    new_pending.timer = tmr
+
+    with _lock:
+        if _pending and _pending.timer:
+            _pending.timer.cancel()
+        _pending = new_pending
+
+    try:
+        if _show_draft_cb is not None:
+            _show_draft_cb(payload)
+        elif _show_cb is not None:
+            _show_cb(title, payload["incoming"][:140] + "\n\nDraft:\n" + draft_text)
+    except Exception as e:
+        with _lock:
+            if _pending is new_pending:
+                _pending = None
+        if on_cancel:
+            try:
+                on_cancel("ui_error")
+            except Exception:
+                pass
+        return f"Could not display draft confirmation: {e}. Nothing was sent."
+
+    tmr.start()
+    _log(f"SYS: Reply draft ready for approval — {channel} → {recipient}")
+    return (
+        f"[CONFIRMATION_PENDING] I drafted a {channel} reply to {recipient} on screen "
+        f"for your approval. Review, edit, or confirm on the HUD before it sends."
+    )
+
+
+def resolve(accepted: bool, edited_text: Optional[str] = None) -> None:
+    """Called ONLY by the UI when the user clicks CONFIRM / CONFIRM SEND or CANCEL."""
     global _pending
 
     with _lock:
         p, _pending = _pending, None
+        if p and p.timer:
+            p.timer.cancel()
 
     if _hide_cb:
         try:
@@ -132,30 +210,45 @@ def resolve(accepted: bool) -> None:
     if p is None:
         return
 
-    if time.monotonic() - p.at > TIMEOUT_SECONDS:
+    if time.monotonic() - p.at > p.timeout_s:
         _log(f"SYS: Confirmation expired — {p.title}")
+        if p.on_cancel:
+            try:
+                p.on_cancel("expired")
+            except Exception:
+                pass
         return
 
     if not accepted:
         _log(f"SYS: Cancelled — {p.title}")
+        if p.on_cancel:
+            try:
+                p.on_cancel("cancelled")
+            except Exception:
+                pass
         return
 
     def _worker():
         try:
-            result = p.run() or "Done."
+            if p.is_draft and p.run_draft is not None:
+                final_txt = edited_text if edited_text is not None else ""
+                result = p.run_draft(final_txt) or "Sent."
+            else:
+                result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
         except Exception as e:
             _log(f"ERR: {p.title} failed — {e}")
 
-    threading.Thread(target=_worker, daemon=True,
-                     name=f"confirm-{p.key}").start()
+    threading.Thread(
+        target=_worker, daemon=True, name=f"confirm-{p.key}"
+    ).start()
 
 
 def pending_title() -> str:
-    """'' when nothing is waiting. Lets an action avoid stacking two banners."""
+    """'' when nothing is waiting. Lets callers avoid stacking banners."""
     with _lock:
         if _pending is None:
             return ""
-        if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
+        if time.monotonic() - _pending.at > _pending.timeout_s:
             return ""
         return _pending.title
