@@ -423,6 +423,7 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
 | Asset / Inspiration | Origin | Details |
 | --- | --- | --- |
 | **Face Geometry** | [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 468-vertex human face model (Apache License 2.0) |
+| **UI Sound Effects** | [Pixabay](https://pixabay.com/sound-effects/search/ui%20m%C3%A9dium/) | Reference collection for wake, app-launch, and task UI sound effects: https://pixabay.com/sound-effects/search/ui%20m%C3%A9dium/ |
 
 ---
 
