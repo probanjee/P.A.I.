@@ -661,8 +661,8 @@ class PaiLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._emotion_engine   = EmotionEngine()
-        self._startup_sfx_played = False
-        self._startup_sfx_lock = threading.Lock()
+        self._task_sfx_lock    = threading.Lock()
+        self._last_task_sfx_t  = 0.0
         self._offline_mode     = False
         self._offline_announced = False
         self._offline_engine   = OllamaOfflineEngine(
@@ -760,15 +760,27 @@ class PaiLive:
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
-    def _play_startup_sfx_once(self) -> None:
-        """Play initialization chime strictly once when PAI first starts work."""
-        with self._startup_sfx_lock:
-            if self._startup_sfx_played:
+    def _play_task_sfx(self, tool_name: str, args: dict | None = None) -> None:
+        """Play task-engagement SFX only when PAI starts working on a user-given task."""
+        if getattr(self.ui, "muted", False):
+            return
+        name = (tool_name or "").strip().lower()
+        if name in ("save_memory", "recall_memory", "close_camera", "shutdown_pai"):
+            return
+        if name == "autonomous_think":
+            act = str((args or {}).get("action") or "think").strip().lower()
+            if act in ("set_emotion", "recent_thoughts"):
                 return
-            self._startup_sfx_played = True
-        startup_sfx.play_startup_sfx(
-            lambda: audio_devices.resolve(get_output_device(), "output")
-        )
+        now = time.monotonic()
+        with self._task_sfx_lock:
+            if (now - self._last_task_sfx_t) < 1.6:
+                return
+            self._last_task_sfx_t = now
+        dev_fn = lambda: audio_devices.resolve(get_output_device(), "output")
+        if name == "open_app":
+            startup_sfx.play_open_app_sfx(dev_fn)
+        else:
+            startup_sfx.play_task_sfx(dev_fn)
 
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
@@ -924,6 +936,10 @@ class PaiLive:
             self.ui.set_state("LISTENING")
         if not was_awake or greeting_prompt:
             self.ui.write_log(f"SYS: Awake — {reason}.")
+        if not was_awake and not self.ui.muted and reason != "wake word disabled":
+            startup_sfx.play_wake_sfx(
+                lambda: audio_devices.resolve(get_output_device(), "output")
+            )
         if greeting_prompt:
             if reconnect_fresh:
                 self._pending_wake_greeting = greeting_prompt
@@ -2026,14 +2042,17 @@ class PaiLive:
             if name == "recall_memory":
                 return search_memory(args.get("query", ""), limit=8)
             if name == "system_status":
+                self._play_task_sfx(name, args)
                 return str(get_system_status())
             if self._action_registry.has(name):
+                self._play_task_sfx(name, args)
                 if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
                     args["file_path"] = self.ui.current_file
                 _ctx = {"player": self.ui, "speak": self.speak,
                         "response": None, "session_memory": None}
                 return str(self._action_registry.run(name, args, _ctx) or "Done.")
             if self._plugin_registry.has(name):
+                self._play_task_sfx(name, args)
                 return str(self._plugin_registry.run(name, args, player=self.ui, session_memory=None) or "Done.")
             return f"Unknown or online-only tool: {name}"
         except Exception as e:
@@ -2072,6 +2091,7 @@ class PaiLive:
                 response={"result": "ok", "silent": True}
             )
 
+        self._play_task_sfx(name, args)
         loop   = asyncio.get_event_loop()
         result = "Done."
 
@@ -3245,7 +3265,6 @@ class PaiLive:
                     self._interrupted          = False
 
                     print("[PAI] Connected.")
-                    self._play_startup_sfx_once()
                     if self._offline_mode:
                         self._offline_mode = False
                         self._offline_announced = False
@@ -3427,7 +3446,6 @@ class PaiLive:
                         ok_ol, ol_model = await asyncio.to_thread(self._offline_engine.start)
                         if ok_ol:
                             self._offline_mode = True
-                            self._play_startup_sfx_once()
                             if not self._offline_announced:
                                 self._offline_announced = True
                                 self.ui.write_log(
