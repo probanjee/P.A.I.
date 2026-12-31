@@ -1106,6 +1106,23 @@ def create_visual_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @router.delete("/api/visual/assets/{asset_id}")
+    async def delete_visual_asset(asset_id: str, req: Request, confirm: bool = False):
+        _require_user(req)
+        sec_mgr = security_manager_fn() if security_manager_fn else None
+        dec = check_visual_permission(sec_mgr, VISUAL_DELETE, zero_cost_mode=ZERO_COST_MODE)
+        if not dec.allowed:
+            raise HTTPException(status_code=403, detail=dec.reason)
+        if dec.requires_confirmation and not confirm:
+            raise HTTPException(
+                status_code=409,
+                detail="Explicit confirmation required for asset deletion (?confirm=true).",
+            )
+        try:
+            return JSONResponse({"ok": True, **store.delete_asset(asset_id, purge_files=True)})
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     # ── Namespaced Visual WebSocket ───────────────────────────────────────
 
     @router.websocket("/ws/visual")

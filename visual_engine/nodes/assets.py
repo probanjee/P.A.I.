@@ -261,6 +261,29 @@ class LocalAssetStore:
             asset.metadata_json = meta
         return self.get_asset(asset_id)
 
+    def delete_asset(self, asset_id: str, *, purge_files: bool = True) -> dict:
+        """Mark asset deleted in PostgreSQL and safely remove binaries inside storage_root."""
+        removed_files: list[str] = []
+        with session_scope(self.database_url) as db:
+            asset = db.get(VisualAsset, asset_id)
+            if asset is None or asset.is_deleted:
+                raise KeyError(f"Asset '{asset_id}' not found.")
+            if purge_files:
+                cand_paths = [Path(asset.storage_uri)] + [Path(v.storage_uri) for v in asset.versions]
+                for cand in cand_paths:
+                    try:
+                        rp = cand.resolve()
+                        if rp.is_relative_to(self.storage_root) and rp.is_file():
+                            rp.unlink()
+                            removed_files.append(str(rp))
+                    except Exception:
+                        pass
+            meta = dict(asset.metadata_json or {})
+            meta["deleted_at"] = _utcnow().isoformat()
+            asset.metadata_json = meta
+            asset.is_deleted = True
+        return {"id": asset_id, "deleted": True, "removed_files": removed_files}
+
     def resolve_download_path(self, asset_id: str) -> tuple[Path, str, str]:
         info = self.get_asset(asset_id)
         p = Path(info["storage_uri"]).resolve()
