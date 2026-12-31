@@ -89,17 +89,20 @@ def visual_intelligence(
     if not jid or not wait_for_result:
         return f"Queued visual job {jid} via {out['plan']['provider_id']} (zero_cost={ZERO_COST_MODE})."
 
-    # Wait briefly for a live background worker; otherwise run once directly on local primary worker
+    # Wait briefly for a live background/secondary worker; poll local primary fallback if still queued
     deadline = time.monotonic() + float(params.get("timeout_s", 120.0))
+    worker = PrimaryImageWorker(broker=broker, asset_store=store, allow_local_vision_fallback=True)
     cur = broker.get_job(jid)
     if cur["status"] == "queued":
         time.sleep(0.8)
         cur = broker.get_job(jid)
-        if cur["status"] == "queued":
-            PrimaryImageWorker(broker=broker, asset_store=store, allow_local_vision_fallback=True).poll_once()
-            cur = broker.get_job(jid)
 
     while cur["status"] in ("queued", "running", "assigned") and time.monotonic() < deadline:
+        if cur["status"] == "queued":
+            worker.poll_once()
+            cur = broker.get_job(jid)
+            if cur["status"] not in ("queued", "running", "assigned"):
+                break
         time.sleep(1.0)
         cur = broker.get_job(jid)
 

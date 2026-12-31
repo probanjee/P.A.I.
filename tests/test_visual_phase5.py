@@ -418,6 +418,10 @@ class TestPhase5LiveGpuOrchestrationPipeline(unittest.TestCase):
             self.assertEqual(j5["error_code"], "UNSUPPORTED_AUTO_RIG_FOR_STATIC_SCAN")
         finally:
             sec_worker.stop()
+            with session_scope(self.cfg.postgres_url) as db:
+                n = db.get(VisualNode, sec_nid)
+                if n is not None:
+                    n.status = "offline"
 
         # 5. Direct voice/chat action tool invocation ('visual_intelligence')
         before_ids = {j["id"] for j in self.worker.broker.list_jobs(limit=10)}
@@ -429,7 +433,13 @@ class TestPhase5LiveGpuOrchestrationPipeline(unittest.TestCase):
             if j["id"] not in before_ids:
                 self.created_jobs.append(j["id"])
         self.assertIn("has_rigging=False", out_txt)
-        print("PHASE5_LIVE_ORCHESTRATE_OK:", out_txt)
+        print(
+            "PHASE5_LIVE_METRICS:",
+            f"sdxl_vram={j1['result_summary'].get('vram_peak_mb')}MB",
+            f"triposr_vram={j2['result_summary'].get('vram_peak_mb')}MB",
+            f"explode_factor={j3['result_summary'].get('explode_factor')}",
+            f"tool_out={out_txt}",
+        )
 
 
 if __name__ == "__main__":

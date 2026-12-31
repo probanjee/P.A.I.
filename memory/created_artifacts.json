@@ -1,5 +1,19 @@
 [
   {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\a_red_ceramic_coffee_cup_on_oak_wood_20270101_015428.png",
+    "name": "a_red_ceramic_coffee_cup_on_oak_wood_20270101_015428.png",
+    "kind": "visual_image",
+    "label": "a red ceramic coffee cup on oak wood",
+    "created_at": "2027-01-01T01:54:56"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\turbine_rotor_cad_diagnostic_20270101_015205.png",
+    "name": "turbine_rotor_cad_diagnostic_20270101_015205.png",
+    "kind": "holo_image",
+    "label": "turbine rotor CAD diagnostic",
+    "created_at": "2027-01-01T01:52:05"
+  },
+  {
     "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\a_red_ceramic_coffee_cup_on_oak_wood_20270101_012702.png",
     "name": "a_red_ceramic_coffee_cup_on_oak_wood_20270101_012702.png",
     "kind": "visual_image",
