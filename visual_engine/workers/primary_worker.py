@@ -284,23 +284,23 @@ class PrimaryImageWorker:
         )
 
     def _execute_understand_job(self, job_id: str, payload: dict, _prog) -> dict:
-        src_path = self._resolve_source_path(payload, "source_asset_id")
-        if not src_path or not src_path.is_file():
-            raise FileNotFoundError("understand job requires a valid source_asset_id or source_path.")
         res_holder: dict[str, Any] = {}
-
-        def _run_vlm(prof: ResourceProfile, opts: dict):
-            # Evict ComfyUI checkpoints before loading Ollama Qwen2.5-VL on shared 8 GB GPU
-            self.provider.unload_models()
-            return run_understand_task(
-                src_path,
-                payload,
-                node_id=self.node_id,
-                on_progress=_prog,
-                provider=self.vlm_provider,
-            )
-
         try:
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            if not src_path or not src_path.is_file():
+                raise FileNotFoundError("understand job requires a valid source_asset_id or source_path.")
+
+            def _run_vlm(prof: ResourceProfile, opts: dict):
+                # Evict ComfyUI checkpoints before loading Ollama Qwen2.5-VL on shared 8 GB GPU
+                self.provider.unload_models()
+                return run_understand_task(
+                    src_path,
+                    payload,
+                    node_id=self.node_id,
+                    on_progress=_prog,
+                    provider=self.vlm_provider,
+                )
+
             summary, metrics = self.gpu_mgr.run_exclusive(
                 job_id,
                 model_id="qwen2.5vl_local",
@@ -332,26 +332,26 @@ class PrimaryImageWorker:
             raise
 
     def _execute_segment_job(self, job_id: str, payload: dict, _prog) -> dict:
-        src_path = self._resolve_source_path(payload, "source_asset_id")
-        if not src_path or not src_path.is_file():
-            raise FileNotFoundError("segment job requires a valid source_asset_id or source_path.")
-        parent_asset_id = (payload.get("source_asset_id") or "").strip() or None
         out_tmp = Path(tempfile.mkdtemp(prefix="pai_sam2_"))
-
-        def _run_sam(prof: ResourceProfile, opts: dict):
-            self.provider.unload_models()
-            low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
-            return run_segment_task(
-                src_path,
-                payload,
-                out_dir=out_tmp,
-                low_vram=low_vram,
-                force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
-                on_progress=_prog,
-                provider=self.sam2_provider,
-            )
-
         try:
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            if not src_path or not src_path.is_file():
+                raise FileNotFoundError("segment job requires a valid source_asset_id or source_path.")
+            parent_asset_id = (payload.get("source_asset_id") or "").strip() or None
+
+            def _run_sam(prof: ResourceProfile, opts: dict):
+                self.provider.unload_models()
+                low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
+                return run_segment_task(
+                    src_path,
+                    payload,
+                    out_dir=out_tmp,
+                    low_vram=low_vram,
+                    force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
+                    on_progress=_prog,
+                    provider=self.sam2_provider,
+                )
+
             (seg_res, base_sum), metrics = self.gpu_mgr.run_exclusive(
                 job_id,
                 model_id="sam2_local",
@@ -490,32 +490,32 @@ class PrimaryImageWorker:
         return primary, saved_by_fmt
 
     def _execute_reconstruct_3d_job(self, job_id: str, payload: dict, _prog) -> dict:
-        src_path = self._resolve_source_path(payload, "source_asset_id")
-        if not src_path or not src_path.is_file():
-            raise FileNotFoundError("reconstruct_3d job requires a valid source_asset_id or source_path.")
-        source_aid = (payload.get("source_asset_id") or "").strip() or None
         out_tmp = Path(tempfile.mkdtemp(prefix="pai_3d_"))
-
-        def _run_3d(prof: ResourceProfile, opts: dict):
-            self.provider.unload_models()
-            low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
-            return run_reconstruct_3d_task(
-                src_path,
-                payload,
-                out_dir=out_tmp,
-                low_vram=low_vram,
-                force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
-                on_progress=_prog,
-                recon_provider=self.recon_provider,
-                blender_provider=self.blender_provider,
-            )
-
         try:
-            start_prof = ResourceProfile(payload.get("resource_profile") or "high")
-        except ValueError:
-            start_prof = ResourceProfile.HIGH
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            if not src_path or not src_path.is_file():
+                raise FileNotFoundError("reconstruct_3d job requires a valid source_asset_id or source_path.")
+            source_aid = (payload.get("source_asset_id") or "").strip() or None
 
-        try:
+            def _run_3d(prof: ResourceProfile, opts: dict):
+                self.provider.unload_models()
+                low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
+                return run_reconstruct_3d_task(
+                    src_path,
+                    payload,
+                    out_dir=out_tmp,
+                    low_vram=low_vram,
+                    force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
+                    on_progress=_prog,
+                    recon_provider=self.recon_provider,
+                    blender_provider=self.blender_provider,
+                )
+
+            try:
+                start_prof = ResourceProfile(payload.get("resource_profile") or "high")
+            except ValueError:
+                start_prof = ResourceProfile.HIGH
+
             (base_sum, exported_files), metrics = self.gpu_mgr.run_exclusive(
                 job_id,
                 model_id="local_3d_recon",
@@ -567,13 +567,13 @@ class PrimaryImageWorker:
             shutil.rmtree(out_tmp, ignore_errors=True)
 
     def _execute_mesh_process_job(self, job_id: str, payload: dict, _prog) -> dict:
-        src_path = self._resolve_source_path(payload, "source_asset_id")
-        if not src_path or not src_path.is_file():
-            raise FileNotFoundError("mesh_process job requires a valid source_asset_id or source_path.")
-        source_aid = (payload.get("source_asset_id") or "").strip() or None
         out_tmp = Path(tempfile.mkdtemp(prefix="pai_blender_"))
         t0 = time.monotonic()
         try:
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            if not src_path or not src_path.is_file():
+                raise FileNotFoundError("mesh_process job requires a valid source_asset_id or source_path.")
+            source_aid = (payload.get("source_asset_id") or "").strip() or None
             base_sum, exported_files = run_mesh_process_task(
                 src_path,
                 payload,
@@ -633,87 +633,87 @@ class PrimaryImageWorker:
         if task_type == "mesh_process":
             return self._execute_mesh_process_job(job_id, payload, _prog)
 
-        _prog(2.0, "preparing_prompt", "Preparing local visual request")
-        raw_prompt = str(payload.get("prompt") or "")
-        style_intent = str(payload.get("style_intent") or "auto")
-        use_ollama_opt = bool(payload.get("enhance_prompt", True)) and task_type in (
-            "text_to_image",
-            "image_to_image",
-            "inpaint",
-            "outpaint",
-        )
-        enh = optimize_prompt_local(
-            raw_prompt,
-            requested_style=style_intent,
-            negative_prompt=payload.get("negative_prompt"),
-            use_ollama=use_ollama_opt,
-        )
-        if enh.optimizer_model:
-            with session_scope(self.broker.database_url) as db:
-                pr = db.scalar(select(VisualPrompt).where(VisualPrompt.job_id == job_id))
-                if pr is not None:
-                    pr.enhanced_prompt = enh.enhanced_prompt
-                    pr.negative_prompt = enh.negative_prompt
-                    pr.optimizer_model = enh.optimizer_model
-                    pr.style_intent = enh.style_intent
-
-        src_path = self._resolve_source_path(payload, "source_asset_id")
-        mask_path = self._resolve_source_path(payload, "mask_asset_id")
-        ref_path = self._resolve_source_path(payload, "reference_asset_id")
-        parent_asset_id = (payload.get("source_asset_id") or "").strip() or None
-
-        req = ImageGenRequest(
-            prompt=enh.enhanced_prompt,
-            mode=task_type,
-            negative_prompt=enh.negative_prompt,
-            source_image=src_path,
-            mask_image=mask_path,
-            reference_image=ref_path,
-            width=int(payload.get("width", 1024)),
-            height=int(payload.get("height", 1024)),
-            steps=int(payload.get("steps", 22)),
-            cfg_scale=float(payload.get("cfg_scale", 7.0)),
-            denoise=float(payload.get("denoise", 0.65)),
-            seed=payload.get("seed"),
-            style_intent=enh.style_intent,
-            model_name=payload.get("model_name"),
-            extra=dict(payload.get("extra") or {}),
-        )
-
-        if task_type != "bg_remove" and not self.ensure_comfyui_running(timeout_s=45.0):
-            raise RuntimeError("Local ComfyUI server could not be started on 127.0.0.1:8188.")
-
-        start_prof = ResourceProfile(job.get("resource_profile") or "high")
         out_tmp = Path(tempfile.mkdtemp(prefix="pai_comfy_"))
-
-        def _run_attempt(prof: ResourceProfile, opts: dict):
-            low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
-            scoped = ImageGenRequest(
-                prompt=req.prompt,
-                mode=req.mode,
-                negative_prompt=req.negative_prompt,
-                source_image=req.source_image,
-                mask_image=req.mask_image,
-                reference_image=req.reference_image,
-                width=min(req.width, int(opts.get("max_dim", 1024))),
-                height=min(req.height, int(opts.get("max_dim", 1024))),
-                steps=req.steps if not low_vram else min(req.steps, 18),
-                cfg_scale=req.cfg_scale,
-                denoise=req.denoise,
-                seed=req.seed,
-                style_intent=req.style_intent,
-                model_name=req.model_name,
-                extra=req.extra,
-            )
-            return self.provider.run(
-                scoped,
-                out_tmp,
-                on_progress=_prog,
-                cancel_check=lambda: self.broker.is_cancel_requested(job_id),
-                low_vram=low_vram,
-            )
-
         try:
+            _prog(2.0, "preparing_prompt", "Preparing local visual request")
+            raw_prompt = str(payload.get("prompt") or "")
+            style_intent = str(payload.get("style_intent") or "auto")
+            use_ollama_opt = bool(payload.get("enhance_prompt", True)) and task_type in (
+                "text_to_image",
+                "image_to_image",
+                "inpaint",
+                "outpaint",
+            )
+            enh = optimize_prompt_local(
+                raw_prompt,
+                requested_style=style_intent,
+                negative_prompt=payload.get("negative_prompt"),
+                use_ollama=use_ollama_opt,
+            )
+            if enh.optimizer_model:
+                with session_scope(self.broker.database_url) as db:
+                    pr = db.scalar(select(VisualPrompt).where(VisualPrompt.job_id == job_id))
+                    if pr is not None:
+                        pr.enhanced_prompt = enh.enhanced_prompt
+                        pr.negative_prompt = enh.negative_prompt
+                        pr.optimizer_model = enh.optimizer_model
+                        pr.style_intent = enh.style_intent
+
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            mask_path = self._resolve_source_path(payload, "mask_asset_id")
+            ref_path = self._resolve_source_path(payload, "reference_asset_id")
+            parent_asset_id = (payload.get("source_asset_id") or "").strip() or None
+
+            req = ImageGenRequest(
+                prompt=enh.enhanced_prompt,
+                mode=task_type,
+                negative_prompt=enh.negative_prompt,
+                source_image=src_path,
+                mask_image=mask_path,
+                reference_image=ref_path,
+                width=int(payload.get("width", 1024)),
+                height=int(payload.get("height", 1024)),
+                steps=int(payload.get("steps", 22)),
+                cfg_scale=float(payload.get("cfg_scale", 7.0)),
+                denoise=float(payload.get("denoise", 0.65)),
+                seed=payload.get("seed"),
+                style_intent=enh.style_intent,
+                model_name=payload.get("model_name"),
+                extra=dict(payload.get("extra") or {}),
+            )
+
+            if task_type != "bg_remove" and not self.ensure_comfyui_running(timeout_s=45.0):
+                raise RuntimeError("Local ComfyUI server could not be started on 127.0.0.1:8188.")
+
+            start_prof = ResourceProfile(job.get("resource_profile") or "high")
+
+            def _run_attempt(prof: ResourceProfile, opts: dict):
+                low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
+                scoped = ImageGenRequest(
+                    prompt=req.prompt,
+                    mode=req.mode,
+                    negative_prompt=req.negative_prompt,
+                    source_image=req.source_image,
+                    mask_image=req.mask_image,
+                    reference_image=req.reference_image,
+                    width=min(req.width, int(opts.get("max_dim", 1024))),
+                    height=min(req.height, int(opts.get("max_dim", 1024))),
+                    steps=req.steps if not low_vram else min(req.steps, 18),
+                    cfg_scale=req.cfg_scale,
+                    denoise=req.denoise,
+                    seed=req.seed,
+                    style_intent=req.style_intent,
+                    model_name=req.model_name,
+                    extra=req.extra,
+                )
+                return self.provider.run(
+                    scoped,
+                    out_tmp,
+                    on_progress=_prog,
+                    cancel_check=lambda: self.broker.is_cancel_requested(job_id),
+                    low_vram=low_vram,
+                )
+
             artifacts, metrics = self.gpu_mgr.run_exclusive(
                 job_id,
                 model_id="comfyui_local",
@@ -811,8 +811,10 @@ class PrimaryImageWorker:
             return False
         try:
             self.execute_job(job)
-        except Exception:
-            pass
+        except Exception as exc:
+            import traceback
+            print(f"[VisualWorker] Job {job.get('job_id')} failed: {exc}")
+            traceback.print_exc()
         return True
 
     def run_sync(
