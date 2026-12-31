@@ -226,22 +226,85 @@ class TestComfyUIRealGpuPipeline(unittest.TestCase):
         with Image.open(j4["result_summary"]["storage_uri"]) as cutout:
             self.assertEqual(cutout.mode, "RGBA")
 
-        # 5. Real Upscaling (if upscale model installed)
-        if h.get("upscale_models"):
-            up_resp = tc.post(
-                "/api/visual/images/upscale",
-                headers=hdr,
-                json={"source_asset_id": aid1, "append_version": False},
+        # 5. Real Upscaling (require RealESRGAN_x4plus detected via ComfyUI V3 COMBO schema)
+        self.assertTrue(h.get("upscale_models"), f"No upscalers detected in ComfyUI: {h}")
+        up_resp = tc.post(
+            "/api/visual/images/upscale",
+            headers=hdr,
+            json={"source_asset_id": aid1, "append_version": False},
+        )
+        self.assertEqual(up_resp.status_code, 200)
+        jid5 = up_resp.json()["job"]["id"]
+        self.created_jobs.append(jid5)
+        self.assertTrue(self.worker.poll_once())
+        j5 = tc.get(f"/api/visual/jobs/{jid5}", headers=hdr).json()["job"]
+        self.assertEqual(j5["status"], "completed", j5.get("error_message"))
+        self.created_assets.append(j5["result_summary"]["asset_id"])
+        with Image.open(j5["result_summary"]["storage_uri"]) as upscaled:
+            self.assertGreaterEqual(upscaled.width, 3072)
+            print(
+                "UPSCALE_METRICS:",
+                f"model={j5['result_summary']['model_id']}",
+                f"size={upscaled.size}",
+                f"vram_peak={j5['result_summary']['vram_peak_mb']}MB",
+                f"vram_after_unload={j5['result_summary']['vram_after_unload_mb']}MB",
+                f"duration={j5['result_summary']['duration_ms']}ms",
             )
-            self.assertEqual(up_resp.status_code, 200)
-            jid5 = up_resp.json()["job"]["id"]
-            self.created_jobs.append(jid5)
-            self.assertTrue(self.worker.poll_once())
-            j5 = tc.get(f"/api/visual/jobs/{jid5}", headers=hdr).json()["job"]
-            self.assertEqual(j5["status"], "completed", j5.get("error_message"))
-            self.created_assets.append(j5["result_summary"]["asset_id"])
-            with Image.open(j5["result_summary"]["storage_uri"]) as upscaled:
-                self.assertGreater(upscaled.width, 768)
+
+        # 6. Real Outpainting (horizontal canvas expansion +128px left/+128px right)
+        outp_resp = tc.post(
+            "/api/visual/images/outpaint",
+            headers=hdr,
+            json={
+                "source_asset_id": aid1,
+                "prompt": "wide oak desk surface with warm sunlit studio wall",
+                "pad": {"left": 128, "top": 0, "right": 128, "bottom": 0, "feathering": 40},
+                "steps": 12,
+                "enhance_prompt": False,
+                "append_version": False,
+            },
+        )
+        self.assertEqual(outp_resp.status_code, 200)
+        jid6 = outp_resp.json()["job"]["id"]
+        self.created_jobs.append(jid6)
+        self.assertTrue(self.worker.poll_once())
+        j6 = tc.get(f"/api/visual/jobs/{jid6}", headers=hdr).json()["job"]
+        self.assertEqual(j6["status"], "completed", j6.get("error_message"))
+        self.created_assets.append(j6["result_summary"]["asset_id"])
+        with Image.open(j6["result_summary"]["storage_uri"]) as outpainted:
+            self.assertEqual(outpainted.size, (1024, 768))
+            print(
+                "OUTPAINT_METRICS:",
+                f"size={outpainted.size}",
+                f"vram_peak={j6['result_summary']['vram_peak_mb']}MB",
+                f"vram_after_unload={j6['result_summary']['vram_after_unload_mb']}MB",
+                f"duration={j6['result_summary']['duration_ms']}ms",
+            )
+
+        # 7. Real Ollama Prompt Enhancement check (llama3:latest -> preserves non-neon intent)
+        enh = optimize_prompt_local("a ceramic teapot on oak wood", use_ollama=True)
+        self.assertIsNotNone(enh.optimizer_model, "Expected local Ollama llama3 optimizer_model")
+        self.assertNotIn("neon", enh.enhanced_prompt.lower())
+        self.assertNotIn("wireframe", enh.enhanced_prompt.lower())
+        print("OLLAMA_PROMPT_ENH:", enh.optimizer_model, repr(enh.enhanced_prompt[:140]))
+
+        # 8. Default HoloStudio generator routes to real ComfyUI/SDXL (not procedural wireframe)
+        holo_prompt = "a red ceramic coffee cup on oak wood"
+        holo_path, holo_mode = holo_3d_viewer.generate_holo_image(holo_prompt)
+        self.assertNotEqual(holo_mode, "procedural_tech")
+        self.assertIn("sd", holo_mode.lower())
+        self.assertTrue(holo_path.is_file())
+        with Image.open(holo_path) as h_im:
+            self.assertGreaterEqual(h_im.width, 512)
+        if os.environ.get("PAI_KEEP_PHASE2_TEST_ARTIFACTS") != "1":
+            holo_path.unlink(missing_ok=True)
+            from sqlalchemy import select
+            with session_scope(self.cfg.postgres_url) as db:
+                for a in db.scalars(select(VisualAsset).where(VisualAsset.label == holo_prompt)).all():
+                    self.created_assets.append(a.id)
+                    if a.created_by_job_id:
+                        self.created_jobs.append(a.created_by_job_id)
+        print("HOLO_DEFAULT_GEN:", holo_mode, holo_path)
 
 
 if __name__ == "__main__":

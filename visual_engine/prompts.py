@@ -61,7 +61,7 @@ def optimize_prompt_local(
     use_ollama: bool = True,
     ollama_url: str | None = None,
     ollama_model: str | None = None,
-    timeout_s: float = 12.0,
+    timeout_s: float = 30.0,
 ) -> PromptEnhancement:
     """Enhance user prompt strictly matching user intent (never forces neon/wireframe)."""
     clean_raw = (raw_prompt or "").strip()
@@ -84,20 +84,24 @@ def optimize_prompt_local(
     base_url = (ollama_url or cfg.ollama_url).rstrip("/")
     assert_zero_cost("local_ollama_prompt", base_url, zero_cost_mode=ZERO_COST_MODE)
 
+    installed_tags: list[str] = []
+    try:
+        tags = requests.get(f"{base_url}/api/tags", timeout=2.0).json().get("models") or []
+        installed_tags = [str(m.get("name") or "") for m in tags if m.get("name")]
+    except Exception:
+        installed_tags = []
+
     model = ollama_model
     if not model:
         try:
             from memory.config_manager import load_api_keys
-            model = (load_api_keys().get("llm_model") or "").strip() or None
+            cand = (load_api_keys().get("llm_model") or "").strip() or None
+            if cand and (not installed_tags or cand in installed_tags):
+                model = cand
         except Exception:
             model = None
-    if not model:
-        try:
-            tags = requests.get(f"{base_url}/api/tags", timeout=1.5).json().get("models") or []
-            if tags:
-                model = str(tags[0].get("name") or "llama3:latest")
-        except Exception:
-            model = None
+    if not model and installed_tags:
+        model = installed_tags[0]
 
     if not model:
         return PromptEnhancement(
@@ -126,8 +130,9 @@ def optimize_prompt_local(
                     {"role": "user", "content": user_msg},
                 ],
                 "stream": False,
+                "format": "json",
                 "keep_alive": 0,  # immediately release Ollama RAM/VRAM after prompt prep
-                "options": {"temperature": 0.3, "num_predict": 180},
+                "options": {"temperature": 0.3, "num_predict": 140},
             },
             timeout=timeout_s,
         )

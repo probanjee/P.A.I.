@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 from typing import Any, Callable
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -10,7 +11,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from visual_engine.config import ZERO_COST_MODE, ZeroCostViolationError, assert_zero_cost, get_config
+from visual_engine.config import (
+    VISUAL_ENGINE_RELEASE,
+    ZERO_COST_MODE,
+    ZeroCostViolationError,
+    assert_zero_cost,
+    get_config,
+)
 from visual_engine.db.models import VisualModelRegistry, VisualNode
 from visual_engine.db.session import db_healthcheck, session_scope
 from visual_engine.hardware import HardwareProbe, max_single_node_vram_mb
@@ -193,6 +200,44 @@ class ImageSourceOnlyBody(BaseModel):
     append_version: bool = False
 
 
+class UnderstandRequestBody(BaseModel):
+    source_asset_id: str
+    question: str = "Describe this image in detail and identify visible objects."
+    enhance_prompt: str | None = None
+    target_node_id: str | None = None
+
+
+class SegmentRequestBody(BaseModel):
+    source_asset_id: str
+    points: list[list[float]] = Field(default_factory=list)
+    boxes: list[list[float]] = Field(default_factory=list)
+    auto_everything: bool = False
+    max_masks: int = 8
+    target_node_id: str | None = None
+    resource_profile: str = "high"
+
+
+class Reconstruct3DBody(BaseModel):
+    source_asset_id: str
+    foreground_ratio: float = 0.85
+    mc_resolution: int = 224
+    chunk_size: int = 8192
+    export_formats: list[str] = Field(default_factory=lambda: ["glb"])
+    separate_islands: bool = True
+    fallback_allowed: bool = True
+    prefer_triposr: bool = False
+    target_node_id: str | None = None
+    resource_profile: str = "high"
+
+
+class MeshProcessBody(BaseModel):
+    source_asset_id: str
+    operations: list[str] = Field(default_factory=lambda: ["validate", "normalize", "separate_islands"])
+    export_formats: list[str] = Field(default_factory=lambda: ["glb", "obj", "stl"])
+    target_faces: int | None = None
+    target_node_id: str | None = None
+
+
 def create_visual_router(
     *,
     is_user_authorized: Callable[[Request], bool] | None = None,
@@ -284,6 +329,7 @@ def create_visual_router(
         return JSONResponse(
             {
                 "ok": True,
+                "release": VISUAL_ENGINE_RELEASE,
                 "zero_cost_mode": ZERO_COST_MODE,
                 "postgres_ok": db_healthcheck(active_broker.database_url),
                 "redis_ok": active_broker.healthcheck(),
@@ -582,6 +628,11 @@ def create_visual_router(
         job_id: str = Form(""),
         origin_node_id: str = Form("hp-omen-primary"),
         expected_sha256: str = Form(""),
+        parent_asset_id: str = Form(""),
+        relation_type: str = Form(""),
+        metadata_json: str = Form(""),
+        width: int | None = Form(None),
+        height: int | None = Form(None),
     ):
         is_node = bool(req.headers.get("x-pai-signature"))
         if is_node:
@@ -599,6 +650,15 @@ def create_visual_router(
             if not dec.allowed:
                 raise HTTPException(status_code=403, detail=dec.reason)
 
+        parsed_meta: dict[str, Any] = {}
+        if metadata_json.strip():
+            try:
+                loaded = json.loads(metadata_json)
+                if isinstance(loaded, dict):
+                    parsed_meta = loaded
+            except Exception:
+                pass
+
         data = await file.read()
         try:
             asset = store.save_bytes(
@@ -607,8 +667,13 @@ def create_visual_router(
                 filename=file.filename or "asset.bin",
                 label=label,
                 mime_type=file.content_type,
+                width=width,
+                height=height,
                 origin_node_id=origin_node_id,
                 job_id=job_id or None,
+                metadata=parsed_meta,
+                parent_asset_id=parent_asset_id or None,
+                relation_type=relation_type or None,
                 expected_sha256=expected_sha256 or None,
             )
             return JSONResponse({"ok": True, "asset": asset})
@@ -648,12 +713,15 @@ def create_visual_router(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    def _enqueue_image_task(
+    def _enqueue_visual_task(
         req: Request,
         *,
         task_type: str,
         perm: str,
         payload: dict[str, Any],
+        target_node_id: str | None,
+        provider_id: str,
+        endpoint_url: str | None,
         raw_prompt: str | None = None,
         negative_prompt: str | None = None,
         style_intent: str = "auto",
@@ -669,15 +737,40 @@ def create_visual_router(
             input_payload=payload,
             user_label=getattr(sec_mgr, "user_label", "local") if sec_mgr else "local",
             security_mode=getattr(sec_mgr, "mode", "normal") if sec_mgr else "normal",
-            target_node_id=cfg.node_id,
+            target_node_id=target_node_id,
             resource_profile=resource_profile,
             raw_prompt=raw_prompt,
             negative_prompt=negative_prompt,
             style_intent=style_intent,
-            provider_id="comfyui_local",
-            endpoint_url=cfg.comfyui_url,
+            provider_id=provider_id,
+            endpoint_url=endpoint_url,
         )
         return JSONResponse({"ok": True, "job": job})
+
+    def _enqueue_image_task(
+        req: Request,
+        *,
+        task_type: str,
+        perm: str,
+        payload: dict[str, Any],
+        raw_prompt: str | None = None,
+        negative_prompt: str | None = None,
+        style_intent: str = "auto",
+        resource_profile: str = "high",
+    ) -> JSONResponse:
+        return _enqueue_visual_task(
+            req,
+            task_type=task_type,
+            perm=perm,
+            payload=payload,
+            target_node_id=cfg.node_id,
+            provider_id="comfyui_local",
+            endpoint_url=cfg.comfyui_url,
+            raw_prompt=raw_prompt,
+            negative_prompt=negative_prompt,
+            style_intent=style_intent,
+            resource_profile=resource_profile,
+        )
 
     @router.post("/api/visual/images/generate")
     async def generate_image_ep(req: Request):
@@ -766,6 +859,138 @@ def create_visual_router(
             payload=body.model_dump(),
             raw_prompt="upscale 4x",
         )
+
+    @router.post("/api/visual/understand")
+    async def understand_image_ep(req: Request):
+        body = UnderstandRequestBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="understand",
+            perm=VISUAL_ANALYZE,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="qwen2.5vl_local",
+            endpoint_url=cfg.ollama_url,
+            raw_prompt=body.question,
+            style_intent="natural",
+            resource_profile="balanced",
+        )
+
+    @router.post("/api/visual/segment")
+    async def segment_image_ep(req: Request):
+        body = SegmentRequestBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="segment",
+            perm=VISUAL_SEGMENT,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="sam2_local",
+            endpoint_url=None,
+            raw_prompt="sam2.1_hiera_small segmentation",
+            style_intent="natural",
+            resource_profile=body.resource_profile,
+        )
+
+    @router.post("/api/visual/3d/reconstruct")
+    async def reconstruct_3d_ep(req: Request):
+        body = Reconstruct3DBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="reconstruct_3d",
+            perm=VISUAL_RECONSTRUCT,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="local_3d_recon",
+            endpoint_url=None,
+            raw_prompt="image-to-3d reconstruction",
+            style_intent="natural",
+            resource_profile=body.resource_profile,
+        )
+
+    @router.post("/api/visual/3d/process")
+    async def process_mesh_ep(req: Request):
+        body = MeshProcessBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="mesh_process",
+            perm=VISUAL_RECONSTRUCT,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="blender_headless",
+            endpoint_url=None,
+            raw_prompt="blender mesh validation and processing",
+            style_intent="natural",
+            resource_profile="balanced",
+        )
+
+    @router.post("/api/visual/3d/export")
+    async def export_mesh_ep(req: Request):
+        body = MeshProcessBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="mesh_process",
+            perm=VISUAL_EXPORT,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="blender_headless",
+            endpoint_url=None,
+            raw_prompt="blender mesh export",
+            style_intent="natural",
+            resource_profile="balanced",
+        )
+
+    @router.get("/api/visual/3d/hierarchy/{asset_id}")
+    async def get_mesh_hierarchy(asset_id: str, req: Request):
+        _require_user(req)
+        try:
+            info = store.get_asset(asset_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        meta = info.get("metadata") or {}
+        hist = store.get_asset_history(asset_id)
+        return JSONResponse(
+            {
+                "asset_id": asset_id,
+                "label": info.get("label"),
+                "format": meta.get("format", "glb"),
+                "model_id": meta.get("model_id"),
+                "has_rigging": bool(meta.get("has_rigging", False)),
+                "has_semantic_decomposition": bool(meta.get("has_semantic_decomposition", False)),
+                "decomposition_method": meta.get("decomposition_method", "geometric_connected_islands_only"),
+                "hierarchy": meta.get("hierarchy", []),
+                "validation": meta.get("validation", {}),
+                "relations": hist,
+            }
+        )
+
+    # ── Interactive Three.js Visual Workspace (Offline Zero-CDN) ──────────
+
+    _ws_static_dir = (cfg.pai_root / "dashboard" / "static" / "visual_workspace").resolve()
+
+    @router.get("/visual")
+    async def visual_workspace_index():
+        idx = _ws_static_dir / "index.html"
+        if not idx.is_file():
+            raise HTTPException(status_code=404, detail="Visual Workspace UI not found.")
+        return FileResponse(str(idx), media_type="text/html")
+
+    @router.get("/visual-static/{file_path:path}")
+    async def visual_workspace_static(file_path: str):
+        target = (_ws_static_dir / file_path).resolve()
+        if not target.is_relative_to(_ws_static_dir) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Static file not found.")
+        ext = target.suffix.lower()
+        media_map = {
+            ".js": "application/javascript",
+            ".mjs": "application/javascript",
+            ".css": "text/css",
+            ".html": "text/html",
+            ".json": "application/json",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+        }
+        return FileResponse(str(target), media_type=media_map.get(ext))
 
     @router.get("/api/visual/assets")
     async def list_visual_assets(req: Request, kind: str | None = None, limit: int = 30):

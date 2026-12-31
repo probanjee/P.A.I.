@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+# Release designation for Visual Intelligence Engine (displayed cleanly alongside P.A.I. core build).
+VISUAL_ENGINE_RELEASE: str = "Futuristic Update"
+
 # Hard policy toggle: paid APIs, cloud GPUs, and external inference endpoints
 # are prohibited by default. External endpoints fail closed unless explicitly
 # unlocked and verified as local/LAN.
@@ -148,6 +151,11 @@ class VisualEngineConfig:
     heartbeat_timeout_s: float
     comfyui_url: str
     comfyui_dir: Path
+    sam2_dir: Path
+    worker_venv_dir: Path
+    blender_exe: Path
+    triposr_dir: Path
+    sf3d_dir: Path
     ollama_url: str
     secondary_worker_url: str | None
 
@@ -218,6 +226,11 @@ def get_config() -> VisualEngineConfig:
 
     comfy_url = _env("PAI_COMFYUI_URL", "http://127.0.0.1:8188")
     comfy_dir = Path(_env("PAI_COMFYUI_DIR", r"D:\PAI_VisualModels\ComfyUI")).expanduser()
+    sam2_dir = Path(_env("PAI_SAM2_DIR", r"D:\PAI_VisualModels\SAM2")).expanduser()
+    worker_venv_dir = Path(_env("PAI_WORKER_VENV_DIR", r"D:\PAI_VisualModels\worker_venv")).expanduser()
+    blender_exe = Path(_env("PAI_BLENDER_EXE", r"D:\PAI_VisualModels\Blender\blender.exe")).expanduser()
+    triposr_dir = Path(_env("PAI_TRIPOSR_DIR", r"D:\PAI_VisualModels\TripoSR")).expanduser()
+    sf3d_dir = Path(_env("PAI_SF3D_DIR", r"D:\PAI_VisualModels\SF3D")).expanduser()
     ollama_url = _env("PAI_OLLAMA_URL", "http://127.0.0.1:11434")
     sec_url = _env("PAI_SECONDARY_WORKER_URL", "") or None
 
@@ -237,6 +250,11 @@ def get_config() -> VisualEngineConfig:
         heartbeat_timeout_s=float(_env("PAI_VISUAL_HEARTBEAT_TIMEOUT_S", "20")),
         comfyui_url=comfy_url,
         comfyui_dir=comfy_dir,
+        sam2_dir=sam2_dir,
+        worker_venv_dir=worker_venv_dir,
+        blender_exe=blender_exe,
+        triposr_dir=triposr_dir,
+        sf3d_dir=sf3d_dir,
         ollama_url=ollama_url,
         secondary_worker_url=sec_url,
     )

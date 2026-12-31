@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -19,9 +21,16 @@ import httpx
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from visual_engine.config import ZERO_COST_MODE, assert_zero_cost, get_or_create_node_secret
+from visual_engine.config import (
+    VISUAL_ENGINE_RELEASE,
+    ZERO_COST_MODE,
+    assert_zero_cost,
+    get_or_create_node_secret,
+)
 from visual_engine.hardware import GpuExecutionManager, HardwareProbe, ResourceProfile
 from visual_engine.nodes.auth import sign_node_request
+from visual_engine.workers.mesh_tasks import run_mesh_process_task, run_reconstruct_3d_task
+from visual_engine.workers.vision_tasks import run_segment_task, run_understand_task
 
 DEFAULT_CAPABILITIES: tuple[str, ...] = ("vlm", "segment", "mesh_3d", "mesh_proc")
 
@@ -41,6 +50,7 @@ class SecondaryWorkerClient:
         poll_interval_s: float = 1.5,
         work_dir: Path | None = None,
         http_client: httpx.Client | None = None,
+        register_default_handlers: bool = True,
     ):
         assert_zero_cost(f"worker:{node_id}", primary_url, zero_cost_mode=ZERO_COST_MODE)
         if worker_url:
@@ -66,9 +76,214 @@ class SecondaryWorkerClient:
         self._cancel_requested_jobs: set[str] = set()
         self._handlers: dict[str, Callable[[dict, Callable[[float, str, str], None], Callable[[], bool], dict], dict]] = {}
         self._threads: list[threading.Thread] = []
+        if register_default_handlers:
+            self._register_default_handlers()
 
     def register_handler(self, task_type: str, fn: Callable) -> None:
         self._handlers[task_type] = fn
+
+    def _register_default_handlers(self) -> None:
+        def _handle_understand(job_payload: dict, report_progress, is_cancelled, prof_opts: dict) -> dict:
+            payload = dict(job_payload.get("input_payload") or {})
+            aid = (payload.get("source_asset_id") or payload.get("asset_id") or "").strip()
+            if not aid:
+                raise ValueError("understand job requires source_asset_id.")
+            local_in = self.download_asset(aid, f"{aid}_vlm_in.png")
+            try:
+                return run_understand_task(
+                    local_in,
+                    payload,
+                    node_id=self.node_id,
+                    on_progress=report_progress,
+                )
+            finally:
+                local_in.unlink(missing_ok=True)
+
+        def _handle_segment(job_payload: dict, report_progress, is_cancelled, prof_opts: dict) -> dict:
+            payload = dict(job_payload.get("input_payload") or {})
+            aid = (payload.get("source_asset_id") or payload.get("asset_id") or "").strip()
+            if not aid:
+                raise ValueError("segment job requires source_asset_id.")
+            local_in = self.download_asset(aid, f"{aid}_sam_in.png")
+            out_dir = Path(tempfile.mkdtemp(prefix=f"pai_w_sam_{job_payload['job_id'][:8]}_"))
+            prof_name = str(prof_opts.get("profile") or "high")
+            try:
+                if is_cancelled():
+                    raise InterruptedError("Job cancelled before SAM 2.1 execution.")
+                seg_res, summary = run_segment_task(
+                    local_in,
+                    payload,
+                    out_dir=out_dir,
+                    low_vram=(prof_name in ("low_vram", "cpu_offload")),
+                    force_cpu=(prof_name == "cpu_offload"),
+                    on_progress=report_progress,
+                )
+                jid = job_payload["job_id"]
+                overlay_asset = None
+                if seg_res.overlay_image and seg_res.overlay_image.path.is_file():
+                    overlay_asset = self.upload_asset(
+                        seg_res.overlay_image.path,
+                        kind="image",
+                        job_id=jid,
+                        label=f"sam2_overlay ({summary['segment_count']})",
+                        parent_asset_id=aid,
+                        relation_type="segmented_from",
+                        metadata=seg_res.overlay_image.metadata,
+                        width=seg_res.overlay_image.width,
+                        height=seg_res.overlay_image.height,
+                    )
+                masks_up: list[dict] = []
+                cutouts_up: list[dict] = []
+                for m_art, c_art in zip(seg_res.masks, seg_res.cutouts):
+                    masks_up.append(
+                        self.upload_asset(
+                            m_art.path,
+                            kind="mask",
+                            job_id=jid,
+                            label=f"segment_mask_{m_art.metadata.get('segment_index', 0)}",
+                            parent_asset_id=aid,
+                            relation_type="segmented_from",
+                            metadata=m_art.metadata,
+                            width=m_art.width,
+                            height=m_art.height,
+                        )
+                    )
+                    cutouts_up.append(
+                        self.upload_asset(
+                            c_art.path,
+                            kind="image",
+                            job_id=jid,
+                            label=f"segment_cutout_{c_art.metadata.get('segment_index', 0)}",
+                            parent_asset_id=aid,
+                            relation_type="segmented_from",
+                            metadata=c_art.metadata,
+                            width=c_art.width,
+                            height=c_art.height,
+                        )
+                    )
+                primary_up = overlay_asset or (cutouts_up[0] if cutouts_up else masks_up[0])
+                return {
+                    **summary,
+                    "node_id": self.node_id,
+                    "asset_id": primary_up["id"],
+                    "storage_uri": primary_up["storage_uri"],
+                    "overlay_asset_id": overlay_asset["id"] if overlay_asset else None,
+                    "masks": masks_up,
+                    "cutouts": cutouts_up,
+                    "profile_used": prof_name,
+                }
+            finally:
+                local_in.unlink(missing_ok=True)
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+        def _handle_reconstruct_3d(job_payload: dict, report_progress, is_cancelled, prof_opts: dict) -> dict:
+            payload = dict(job_payload.get("input_payload") or {})
+            aid = (payload.get("source_asset_id") or payload.get("asset_id") or "").strip()
+            if not aid:
+                raise ValueError("reconstruct_3d job requires source_asset_id.")
+            local_in = self.download_asset(aid, f"{aid}_3d_in.png")
+            out_dir = Path(tempfile.mkdtemp(prefix=f"pai_w_3d_{job_payload['job_id'][:8]}_"))
+            prof_name = str(prof_opts.get("profile") or "high")
+            try:
+                if is_cancelled():
+                    raise InterruptedError("3D job cancelled before inference.")
+                base_sum, exported = run_reconstruct_3d_task(
+                    local_in,
+                    payload,
+                    out_dir=out_dir,
+                    low_vram=(prof_name in ("low_vram", "cpu_offload")),
+                    force_cpu=(prof_name == "cpu_offload"),
+                    on_progress=report_progress,
+                )
+                jid = job_payload["job_id"]
+                uploads: dict[str, dict] = {}
+                for fmt, fp in exported.items():
+                    if not fp.is_file():
+                        continue
+                    uploads[fmt] = self.upload_asset(
+                        fp,
+                        kind="mesh" if fmt == "glb" else "export",
+                        job_id=jid,
+                        label=f"{base_sum.get('model_id', '3d')} ({fmt.upper()})",
+                        parent_asset_id=aid,
+                        relation_type="reconstructed_from",
+                        metadata={
+                            "preview_status": "preview_ready",
+                            "format": fmt,
+                            "model_id": base_sum.get("model_id"),
+                            "has_rigging": False,
+                            "has_semantic_decomposition": False,
+                            "decomposition_method": base_sum.get("decomposition_method"),
+                            "hierarchy": base_sum.get("hierarchy", []),
+                            "validation": base_sum.get("validation", {}),
+                        },
+                    )
+                prim = uploads.get("glb") or next(iter(uploads.values()))
+                return {
+                    **base_sum,
+                    "node_id": self.node_id,
+                    "asset_id": prim["id"],
+                    "storage_uri": prim["storage_uri"],
+                    "exports": uploads,
+                    "profile_used": prof_name,
+                }
+            finally:
+                local_in.unlink(missing_ok=True)
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+        def _handle_mesh_process(job_payload: dict, report_progress, is_cancelled, prof_opts: dict) -> dict:
+            payload = dict(job_payload.get("input_payload") or {})
+            aid = (payload.get("source_asset_id") or payload.get("asset_id") or "").strip()
+            if not aid:
+                raise ValueError("mesh_process job requires source_asset_id.")
+            local_in = self.download_asset(aid, f"{aid}_in.glb")
+            out_dir = Path(tempfile.mkdtemp(prefix=f"pai_w_bl_{job_payload['job_id'][:8]}_"))
+            try:
+                base_sum, exported = run_mesh_process_task(
+                    local_in,
+                    payload,
+                    out_dir=out_dir,
+                    on_progress=report_progress,
+                )
+                jid = job_payload["job_id"]
+                uploads: dict[str, dict] = {}
+                for fmt, fp in exported.items():
+                    if not fp.is_file():
+                        continue
+                    uploads[fmt] = self.upload_asset(
+                        fp,
+                        kind="mesh" if fmt == "glb" else "export",
+                        job_id=jid,
+                        label=f"blender_{fmt.upper()}",
+                        parent_asset_id=aid,
+                        relation_type="processed_from",
+                        metadata={
+                            "preview_status": "preview_ready",
+                            "format": fmt,
+                            "model_id": "blender-headless",
+                            "has_rigging": False,
+                            "has_semantic_decomposition": False,
+                            "decomposition_method": base_sum.get("decomposition_method"),
+                            "hierarchy": base_sum.get("hierarchy", []),
+                            "validation": base_sum.get("validation", {}),
+                        },
+                    )
+                prim = uploads.get("glb") or next(iter(uploads.values()))
+                return {
+                    **base_sum,
+                    "node_id": self.node_id,
+                    "asset_id": prim["id"],
+                    "storage_uri": prim["storage_uri"],
+                    "exports": uploads,
+                }
+            finally:
+                local_in.unlink(missing_ok=True)
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+        self._handlers["understand"] = _handle_understand
+        self._handlers["segment"] = _handle_segment
+        self._handlers["reconstruct_3d"] = _handle_reconstruct_3d
+        self._handlers["mesh_process"] = _handle_mesh_process
 
     def _post_signed(self, path: str, body: dict) -> httpx.Response:
         raw = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -187,22 +402,39 @@ class SecondaryWorkerClient:
         kind: str,
         job_id: str = "",
         label: str = "",
+        parent_asset_id: str = "",
+        relation_type: str = "",
+        metadata: dict[str, Any] | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> dict:
         data = file_path.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
         path = "/api/assets/upload"
         headers = sign_node_request(self.node_id, "POST", path, b"", secret=self.secret)
+        form_data: dict[str, str] = {
+            "kind": kind,
+            "label": label or file_path.name,
+            "job_id": job_id,
+            "origin_node_id": self.node_id,
+            "expected_sha256": sha,
+        }
+        if parent_asset_id:
+            form_data["parent_asset_id"] = parent_asset_id
+        if relation_type:
+            form_data["relation_type"] = relation_type
+        if metadata:
+            form_data["metadata_json"] = json.dumps(metadata)
+        if width is not None:
+            form_data["width"] = str(int(width))
+        if height is not None:
+            form_data["height"] = str(int(height))
+
         resp = self._client.post(
             path,
             headers=headers,
             files={"file": (file_path.name, data, "application/octet-stream")},
-            data={
-                "kind": kind,
-                "label": label or file_path.name,
-                "job_id": job_id,
-                "origin_node_id": self.node_id,
-                "expected_sha256": sha,
-            },
+            data=form_data,
         )
         resp.raise_for_status()
         return resp.json()["asset"]
@@ -268,14 +500,22 @@ class SecondaryWorkerClient:
                     },
                 )
             else:
+                res_dict = dict(res) if isinstance(res, dict) else {"result": res}
+                cuda_peak = max(
+                    int(metrics.vram_peak_used_mb),
+                    int(res_dict.get("cuda_peak_mb") or 0),
+                )
+                res_dict.setdefault("duration_ms", int(metrics.duration_ms))
+                res_dict["vram_peak_mb"] = cuda_peak
+                res_dict.setdefault("vram_after_unload_mb", int(metrics.vram_after_unload_mb))
                 self._post_signed(
                     f"/api/nodes/{self.node_id}/jobs/{job_id}/complete",
                     {
-                        "result_summary": res if isinstance(res, dict) else {"result": res},
-                        "model_id": (res or {}).get("model_id", task_type) if isinstance(res, dict) else task_type,
+                        "result_summary": res_dict,
+                        "model_id": res_dict.get("model_id", task_type),
                         "provider_type": "local_secondary_worker",
                         "profile_used": metrics.profile.value,
-                        "vram_peak_mb": metrics.vram_peak_used_mb,
+                        "vram_peak_mb": cuda_peak,
                         "ram_peak_mb": metrics.ram_used_mb,
                         "duration_ms": metrics.duration_ms,
                         "cpu_offload_used": metrics.cpu_offload_used,
@@ -350,6 +590,7 @@ def create_worker_app(client: SecondaryWorkerClient | None = None) -> FastAPI:
         return JSONResponse(
             {
                 "ok": True,
+                "release": VISUAL_ENGINE_RELEASE,
                 "zero_cost_mode": ZERO_COST_MODE,
                 "connected_to_primary": worker._connected,
                 "active_job_id": worker.gpu_mgr.active_job(),

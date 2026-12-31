@@ -59,7 +59,9 @@ class ComfyUIImageProvider(ImageGenProvider):
 
     def health(self) -> dict:
         try:
-            r = self._session.get(f"{self.base_url}/system_stats", timeout=3.0)
+            r = self._session.get(f"{self.base_url}/api/system_stats", timeout=3.0)
+            if r.status_code == 404:
+                r = self._session.get(f"{self.base_url}/system_stats", timeout=3.0)
             r.raise_for_status()
             stats = r.json()
             ckpts = self.list_checkpoints()
@@ -87,8 +89,13 @@ class ComfyUIImageProvider(ImageGenProvider):
                 .get("required", {})
                 .get(input_key)
             )
-            if isinstance(inp, list) and inp and isinstance(inp[0], list):
-                return [str(x) for x in inp[0]]
+            if isinstance(inp, list) and inp:
+                if isinstance(inp[0], list):
+                    return [str(x) for x in inp[0]]
+                if inp[0] == "COMBO" and len(inp) > 1 and isinstance(inp[1], dict):
+                    opts = inp[1].get("options")
+                    if isinstance(opts, list):
+                        return [str(x) for x in opts]
         except Exception:
             pass
         return []
@@ -355,6 +362,9 @@ class ComfyUIImageProvider(ImageGenProvider):
         if on_progress:
             on_progress(95.0, "saving", "Background removal complete")
 
+        has_bria = (rembg_dir / "models" / "bria-rmbg" / "bria-rmbg.onnx").is_file()
+        rmbg_model_id = "rembg-bria-2.0" if has_bria else "rembg-u2net"
+
         with Image.open(out_rgba) as im:
             w, h = im.size
         return [
@@ -363,14 +373,14 @@ class ComfyUIImageProvider(ImageGenProvider):
                 mime_type="image/png",
                 width=w,
                 height=h,
-                metadata={"model_id": "rembg-u2net", "role": "cutout_rgba"},
+                metadata={"model_id": rmbg_model_id, "role": "cutout_rgba"},
             ),
             AssetArtifact(
                 path=out_mask,
                 mime_type="image/png",
                 width=w,
                 height=h,
-                metadata={"model_id": "rembg-u2net", "role": "alpha_mask"},
+                metadata={"model_id": rmbg_model_id, "role": "alpha_mask"},
             ),
         ]
 

@@ -1,6 +1,7 @@
 """HP Omen (RTX 5050 8 GB) primary image generation worker & asset history manager."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from typing import Any, Callable
 
 from sqlalchemy import func, select
 
-from visual_engine.config import ZERO_COST_MODE, get_config
+from visual_engine.config import VISUAL_ENGINE_RELEASE, ZERO_COST_MODE, get_config
 from visual_engine.db.models import (
     VisualAsset,
     VisualAssetRelation,
@@ -26,8 +27,14 @@ from visual_engine.hardware import GpuExecutionManager, HardwareProbe, ResourceP
 from visual_engine.nodes.assets import LocalAssetStore, sha256_bytes
 from visual_engine.prompts import optimize_prompt_local
 from visual_engine.providers.base import ImageGenRequest
+from visual_engine.providers.blender_proc import BlenderMeshProcessor
 from visual_engine.providers.comfyui import ComfyUIImageProvider
+from visual_engine.providers.recon_3d import ZeroCost3DReconProvider
+from visual_engine.providers.sam2 import SAM2SegmentProvider
+from visual_engine.providers.vision_qwen import QwenVLUnderstandProvider
 from visual_engine.queue.broker import RedisVisualBroker
+from visual_engine.workers.mesh_tasks import run_mesh_process_task, run_reconstruct_3d_task
+from visual_engine.workers.vision_tasks import run_segment_task, run_understand_task
 
 
 def _utcnow() -> datetime:
@@ -44,6 +51,11 @@ class PrimaryImageWorker:
         broker: RedisVisualBroker | None = None,
         asset_store: LocalAssetStore | None = None,
         provider: ComfyUIImageProvider | None = None,
+        vlm_provider: QwenVLUnderstandProvider | None = None,
+        sam2_provider: SAM2SegmentProvider | None = None,
+        recon_provider: ZeroCost3DReconProvider | None = None,
+        blender_provider: BlenderMeshProcessor | None = None,
+        allow_local_vision_fallback: bool = True,
     ):
         cfg = get_config()
         self.cfg = cfg
@@ -54,6 +66,11 @@ class PrimaryImageWorker:
             base_url=cfg.comfyui_url,
             comfyui_dir=cfg.comfyui_dir,
         )
+        self.vlm_provider = vlm_provider or QwenVLUnderstandProvider(ollama_url=cfg.ollama_url)
+        self.sam2_provider = sam2_provider or SAM2SegmentProvider(sam2_dir=cfg.sam2_dir)
+        self.recon_provider = recon_provider or ZeroCost3DReconProvider()
+        self.blender_provider = blender_provider or BlenderMeshProcessor(blender_exe=cfg.blender_exe)
+        self.allow_local_vision_fallback = bool(allow_local_vision_fallback)
         self.gpu_mgr.register_unload_hook("comfyui_local", self.provider.unload_models)
 
         self.broker = broker or RedisVisualBroker(
@@ -87,7 +104,7 @@ class PrimaryImageWorker:
             "127.0.0.1",
             "--port",
             "8188",
-            "--normalvram",
+            "--disable-auto-launch",
         ]
         self._comfy_proc = subprocess.Popen(
             cmd,
@@ -105,10 +122,44 @@ class PrimaryImageWorker:
             time.sleep(1.0)
         return False
 
+    def _online_secondary_caps(self) -> set[str]:
+        """Capabilities currently covered by online secondary nodes (e.g. Lenovo)."""
+        try:
+            self.broker.reclaim_stale_nodes()
+        except Exception:
+            pass
+        caps: set[str] = set()
+        with session_scope(self.broker.database_url) as db:
+            rows = db.scalars(
+                select(VisualNode).where(
+                    VisualNode.role == "secondary",
+                    VisualNode.status == "online",
+                )
+            ).all()
+            for r in rows:
+                for c in (r.capabilities_json or {}).get("capabilities", []):
+                    caps.add(str(c))
+        return caps
+
+    def _active_primary_caps(self) -> list[str]:
+        caps = ["image_gen"]
+        if self.allow_local_vision_fallback:
+            sec_caps = self._online_secondary_caps()
+            if "vlm" not in sec_caps:
+                caps.append("vlm")
+            if "segment" not in sec_caps:
+                caps.append("segment")
+            if "mesh_3d" not in sec_caps:
+                caps.append("mesh_3d")
+            if "mesh_proc" not in sec_caps:
+                caps.append("mesh_proc")
+        return caps
+
     def register_primary_node(self) -> None:
         snap = self.probe.snapshot()
         health = self.provider.health()
         ckpts = health.get("checkpoints") or []
+        active_caps = self._active_primary_caps()
         now = _utcnow()
         with session_scope(self.broker.database_url) as db:
             node = db.get(VisualNode, self.node_id)
@@ -124,7 +175,7 @@ class PrimaryImageWorker:
             node.ram_total_mb = snap.ram_total_mb
             node.ram_free_mb = snap.ram_free_mb
             node.cuda_available = snap.cuda_available
-            node.capabilities_json = {"capabilities": ["image_gen"]}
+            node.capabilities_json = {"capabilities": active_caps}
             node.endpoint_url = self.provider.base_url
             node.status = "online"
             node.last_heartbeat_at = now
@@ -232,6 +283,339 @@ class PrimaryImageWorker:
             relation_type=relation_type,
         )
 
+    def _execute_understand_job(self, job_id: str, payload: dict, _prog) -> dict:
+        src_path = self._resolve_source_path(payload, "source_asset_id")
+        if not src_path or not src_path.is_file():
+            raise FileNotFoundError("understand job requires a valid source_asset_id or source_path.")
+        res_holder: dict[str, Any] = {}
+
+        def _run_vlm(prof: ResourceProfile, opts: dict):
+            # Evict ComfyUI checkpoints before loading Ollama Qwen2.5-VL on shared 8 GB GPU
+            self.provider.unload_models()
+            return run_understand_task(
+                src_path,
+                payload,
+                node_id=self.node_id,
+                on_progress=_prog,
+                provider=self.vlm_provider,
+            )
+
+        try:
+            summary, metrics = self.gpu_mgr.run_exclusive(
+                job_id,
+                model_id="qwen2.5vl_local",
+                fn=_run_vlm,
+                required_vram_mb=3200,
+                start_profile=ResourceProfile.BALANCED,
+                unload_after=True,
+            )
+            summary["vram_peak_mb"] = max(0, int(metrics.vram_peak_used_mb))
+            summary["vram_after_unload_mb"] = int(metrics.vram_after_unload_mb)
+            summary["duration_ms"] = int(metrics.duration_ms)
+            summary["profile_used"] = metrics.profile.value
+            res_holder.update(summary)
+            self.broker.complete_job(
+                job_id,
+                self.node_id,
+                summary,
+                model_id=str(summary.get("model_id") or "qwen2.5vl:3b"),
+                provider_type="local_ollama_vlm",
+                profile_used=metrics.profile.value,
+                vram_peak_mb=metrics.vram_peak_used_mb,
+                ram_peak_mb=metrics.ram_used_mb,
+                duration_ms=metrics.duration_ms,
+                cpu_offload_used=metrics.cpu_offload_used,
+            )
+            return res_holder
+        except Exception as exc:
+            self.broker.fail_job(job_id, self.node_id, "VLM_EXECUTION_ERROR", str(exc), model_id="qwen2.5vl:3b")
+            raise
+
+    def _execute_segment_job(self, job_id: str, payload: dict, _prog) -> dict:
+        src_path = self._resolve_source_path(payload, "source_asset_id")
+        if not src_path or not src_path.is_file():
+            raise FileNotFoundError("segment job requires a valid source_asset_id or source_path.")
+        parent_asset_id = (payload.get("source_asset_id") or "").strip() or None
+        out_tmp = Path(tempfile.mkdtemp(prefix="pai_sam2_"))
+
+        def _run_sam(prof: ResourceProfile, opts: dict):
+            self.provider.unload_models()
+            low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
+            return run_segment_task(
+                src_path,
+                payload,
+                out_dir=out_tmp,
+                low_vram=low_vram,
+                force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
+                on_progress=_prog,
+                provider=self.sam2_provider,
+            )
+
+        try:
+            (seg_res, base_sum), metrics = self.gpu_mgr.run_exclusive(
+                job_id,
+                model_id="sam2_local",
+                fn=_run_sam,
+                required_vram_mb=2200,
+                start_profile=ResourceProfile.HIGH,
+                unload_after=True,
+            )
+            mask_assets: list[dict] = []
+            cutout_assets: list[dict] = []
+            overlay_asset: dict | None = None
+
+            if seg_res.overlay_image and seg_res.overlay_image.path.is_file():
+                overlay_asset = self.store.save_bytes(
+                    seg_res.overlay_image.path.read_bytes(),
+                    kind="image",
+                    filename=seg_res.overlay_image.path.name,
+                    label=f"sam2_overlay ({base_sum['segment_count']})",
+                    mime_type="image/png",
+                    width=seg_res.overlay_image.width,
+                    height=seg_res.overlay_image.height,
+                    origin_node_id=self.node_id,
+                    job_id=job_id,
+                    metadata={**seg_res.overlay_image.metadata, "preview_status": "preview_ready"},
+                    parent_asset_id=parent_asset_id,
+                    relation_type="segmented_from",
+                )
+
+            for m_art, c_art in zip(seg_res.masks, seg_res.cutouts):
+                m_saved = self.store.save_bytes(
+                    m_art.path.read_bytes(),
+                    kind="mask",
+                    filename=m_art.path.name,
+                    label=f"segment_mask_{m_art.metadata.get('segment_index', 0)}",
+                    mime_type="image/png",
+                    width=m_art.width,
+                    height=m_art.height,
+                    origin_node_id=self.node_id,
+                    job_id=job_id,
+                    metadata=m_art.metadata,
+                    parent_asset_id=parent_asset_id,
+                    relation_type="segmented_from",
+                )
+                c_saved = self.store.save_bytes(
+                    c_art.path.read_bytes(),
+                    kind="image",
+                    filename=c_art.path.name,
+                    label=f"segment_cutout_{c_art.metadata.get('segment_index', 0)}",
+                    mime_type="image/png",
+                    width=c_art.width,
+                    height=c_art.height,
+                    origin_node_id=self.node_id,
+                    job_id=job_id,
+                    metadata=c_art.metadata,
+                    parent_asset_id=parent_asset_id,
+                    relation_type="segmented_from",
+                )
+                mask_assets.append(m_saved)
+                cutout_assets.append(c_saved)
+
+            primary_out = overlay_asset or (cutout_assets[0] if cutout_assets else mask_assets[0])
+            summary = {
+                **base_sum,
+                "release": VISUAL_ENGINE_RELEASE,
+                "node_id": self.node_id,
+                "asset_id": primary_out["id"],
+                "storage_uri": primary_out["storage_uri"],
+                "overlay_asset_id": overlay_asset["id"] if overlay_asset else None,
+                "masks": mask_assets,
+                "cutouts": cutout_assets,
+                "vram_peak_mb": max(int(base_sum.get("cuda_peak_mb", 0)), int(metrics.vram_peak_used_mb)),
+                "vram_after_unload_mb": int(metrics.vram_after_unload_mb),
+                "duration_ms": int(metrics.duration_ms),
+                "profile_used": metrics.profile.value,
+            }
+            self.broker.complete_job(
+                job_id,
+                self.node_id,
+                summary,
+                model_id="sam2.1_hiera_small",
+                provider_type="local_sam2",
+                profile_used=metrics.profile.value,
+                vram_peak_mb=summary["vram_peak_mb"],
+                ram_peak_mb=metrics.ram_used_mb,
+                duration_ms=metrics.duration_ms,
+                cpu_offload_used=metrics.cpu_offload_used,
+            )
+            return summary
+        except Exception as exc:
+            self.broker.fail_job(job_id, self.node_id, "SAM2_EXECUTION_ERROR", str(exc), model_id="sam2.1_hiera_small")
+            raise
+        finally:
+            shutil.rmtree(out_tmp, ignore_errors=True)
+
+    def _save_mesh_artifacts(
+        self,
+        *,
+        exported_files: dict[str, Path],
+        base_summary: dict[str, Any],
+        source_asset_id: str | None,
+        job_id: str,
+        relation_type: str,
+        model_id: str,
+    ) -> tuple[dict[str, Any], dict[str, dict]]:
+        saved_by_fmt: dict[str, dict] = {}
+        mime_map = {
+            "glb": "model/gltf-binary",
+            "obj": "model/obj",
+            "stl": "model/stl",
+        }
+        for fmt, fpath in exported_files.items():
+            if not fpath.is_file():
+                continue
+            saved_by_fmt[fmt] = self.store.save_bytes(
+                fpath.read_bytes(),
+                kind="mesh" if fmt == "glb" else "export",
+                filename=f"model_{fmt}.{fmt}",
+                label=f"{model_id} ({fmt.upper()})",
+                mime_type=mime_map.get(fmt, "application/octet-stream"),
+                origin_node_id=self.node_id,
+                job_id=job_id,
+                metadata={
+                    "preview_status": "preview_ready",
+                    "format": fmt,
+                    "model_id": model_id,
+                    "has_rigging": False,
+                    "has_semantic_decomposition": False,
+                    "decomposition_method": base_summary.get("decomposition_method", "geometric_connected_islands_only"),
+                    "hierarchy": base_summary.get("hierarchy", []),
+                    "validation": base_summary.get("validation", {}),
+                },
+                parent_asset_id=source_asset_id,
+                relation_type=relation_type,
+            )
+        primary = saved_by_fmt.get("glb") or next(iter(saved_by_fmt.values()))
+        return primary, saved_by_fmt
+
+    def _execute_reconstruct_3d_job(self, job_id: str, payload: dict, _prog) -> dict:
+        src_path = self._resolve_source_path(payload, "source_asset_id")
+        if not src_path or not src_path.is_file():
+            raise FileNotFoundError("reconstruct_3d job requires a valid source_asset_id or source_path.")
+        source_aid = (payload.get("source_asset_id") or "").strip() or None
+        out_tmp = Path(tempfile.mkdtemp(prefix="pai_3d_"))
+
+        def _run_3d(prof: ResourceProfile, opts: dict):
+            self.provider.unload_models()
+            low_vram = prof in (ResourceProfile.LOW_VRAM, ResourceProfile.CPU_OFFLOAD)
+            return run_reconstruct_3d_task(
+                src_path,
+                payload,
+                out_dir=out_tmp,
+                low_vram=low_vram,
+                force_cpu=(prof == ResourceProfile.CPU_OFFLOAD),
+                on_progress=_prog,
+                recon_provider=self.recon_provider,
+                blender_provider=self.blender_provider,
+            )
+
+        try:
+            start_prof = ResourceProfile(payload.get("resource_profile") or "high")
+        except ValueError:
+            start_prof = ResourceProfile.HIGH
+
+        try:
+            (base_sum, exported_files), metrics = self.gpu_mgr.run_exclusive(
+                job_id,
+                model_id="local_3d_recon",
+                fn=_run_3d,
+                required_vram_mb=5000,
+                start_profile=start_prof,
+                unload_after=True,
+                on_retry=lambda n, nxt, err: _prog(
+                    12.0, "retrying_lower_vram", f"3D attempt {n} OOM, retrying with {nxt.value}"
+                ),
+            )
+            primary, saved_by_fmt = self._save_mesh_artifacts(
+                exported_files=exported_files,
+                base_summary=base_sum,
+                source_asset_id=source_aid,
+                job_id=job_id,
+                relation_type="reconstructed_from",
+                model_id=str(base_sum.get("model_id") or "stabilityai/TripoSR"),
+            )
+            vram_peak = max(int(base_sum.get("cuda_peak_mb") or 0), int(metrics.vram_peak_used_mb))
+            summary = {
+                **base_sum,
+                "node_id": self.node_id,
+                "asset_id": primary["id"],
+                "storage_uri": primary["storage_uri"],
+                "exports": saved_by_fmt,
+                "vram_peak_mb": vram_peak,
+                "vram_after_unload_mb": int(metrics.vram_after_unload_mb),
+                "duration_ms": int(metrics.duration_ms),
+                "profile_used": metrics.profile.value,
+            }
+            self.broker.complete_job(
+                job_id,
+                self.node_id,
+                summary,
+                model_id=str(base_sum.get("model_id") or "stabilityai/TripoSR"),
+                provider_type="local_3d_triposr",
+                profile_used=metrics.profile.value,
+                vram_peak_mb=vram_peak,
+                ram_peak_mb=metrics.ram_used_mb,
+                duration_ms=metrics.duration_ms,
+                cpu_offload_used=metrics.cpu_offload_used,
+            )
+            return summary
+        except Exception as exc:
+            self.broker.fail_job(job_id, self.node_id, "RECONSTRUCT_3D_ERROR", str(exc), model_id="local_3d_recon")
+            raise
+        finally:
+            shutil.rmtree(out_tmp, ignore_errors=True)
+
+    def _execute_mesh_process_job(self, job_id: str, payload: dict, _prog) -> dict:
+        src_path = self._resolve_source_path(payload, "source_asset_id")
+        if not src_path or not src_path.is_file():
+            raise FileNotFoundError("mesh_process job requires a valid source_asset_id or source_path.")
+        source_aid = (payload.get("source_asset_id") or "").strip() or None
+        out_tmp = Path(tempfile.mkdtemp(prefix="pai_blender_"))
+        t0 = time.monotonic()
+        try:
+            base_sum, exported_files = run_mesh_process_task(
+                src_path,
+                payload,
+                out_dir=out_tmp,
+                on_progress=_prog,
+                blender_provider=self.blender_provider,
+            )
+            primary, saved_by_fmt = self._save_mesh_artifacts(
+                exported_files=exported_files,
+                base_summary=base_sum,
+                source_asset_id=source_aid,
+                job_id=job_id,
+                relation_type="processed_from",
+                model_id="blender-headless",
+            )
+            dur_ms = int((time.monotonic() - t0) * 1000)
+            summary = {
+                **base_sum,
+                "node_id": self.node_id,
+                "asset_id": primary["id"],
+                "storage_uri": primary["storage_uri"],
+                "exports": saved_by_fmt,
+                "duration_ms": dur_ms,
+                "vram_peak_mb": 0,
+            }
+            self.broker.complete_job(
+                job_id,
+                self.node_id,
+                summary,
+                model_id="blender-headless",
+                provider_type="blender_headless",
+                profile_used="balanced",
+                vram_peak_mb=0,
+                duration_ms=dur_ms,
+            )
+            return summary
+        except Exception as exc:
+            self.broker.fail_job(job_id, self.node_id, "MESH_PROCESS_ERROR", str(exc), model_id="blender-headless")
+            raise
+        finally:
+            shutil.rmtree(out_tmp, ignore_errors=True)
+
     def execute_job(self, job: dict) -> dict:
         job_id = job["job_id"]
         task_type = job["task_type"]
@@ -239,6 +623,15 @@ class PrimaryImageWorker:
 
         def _prog(pct: float, stage: str, msg: str = "") -> None:
             self.broker.update_progress(job_id, self.node_id, pct, stage, msg)
+
+        if task_type == "understand":
+            return self._execute_understand_job(job_id, payload, _prog)
+        if task_type == "segment":
+            return self._execute_segment_job(job_id, payload, _prog)
+        if task_type == "reconstruct_3d":
+            return self._execute_reconstruct_3d_job(job_id, payload, _prog)
+        if task_type == "mesh_process":
+            return self._execute_mesh_process_job(job_id, payload, _prog)
 
         _prog(2.0, "preparing_prompt", "Preparing local visual request")
         raw_prompt = str(payload.get("prompt") or "")
@@ -409,14 +802,11 @@ class PrimaryImageWorker:
             )
             raise
         finally:
-            try:
-                out_tmp.rmdir()
-            except Exception:
-                pass
+            shutil.rmtree(out_tmp, ignore_errors=True)
 
     def poll_once(self) -> bool:
         self.register_primary_node()
-        job = self.broker.claim_next_job(self.node_id, ["image_gen"])
+        job = self.broker.claim_next_job(self.node_id, self._active_primary_caps())
         if not job:
             return False
         try:
