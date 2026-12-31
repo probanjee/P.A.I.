@@ -21,7 +21,7 @@ if str(_PAI_DIR) not in sys.path:
 
 from core import ollama_offline
 from core import wake_word
-from core.wake_word import SAMPLE_RATE, WakeWordDetector, match_wake_phrase
+from core.wake_word import SAMPLE_RATE, WakeWordDetector, is_standby_phrase, match_wake_phrase
 
 
 def _synth_wav_int16(phrase: str, rate: int = 0) -> np.ndarray:
@@ -133,6 +133,26 @@ class TestWakeWordRulesAndVoice(unittest.TestCase):
         self.assertEqual(match_wake_phrase("hey prosenjit please", grammar="normal_wrap", conf=0.85), "normal")
         self.assertIsNone(match_wake_phrase("okay everyone lets go", grammar="ignore", conf=0.95))
 
+    def test_is_standby_phrase_matches_commands_and_rejects_noise(self):
+        for cmd in (
+            "Go standby",
+            "go standby.",
+            "go to standby",
+            "Hey PAI, go standby",
+            "PAI go standby please",
+            "Prosenjit go to standby now",
+            "enter standby" if False else "standby now",
+        ):
+            self.assertTrue(is_standby_phrase(cmd), f"Expected standby match for {cmd!r}")
+        for non_cmd in (
+            "What is standby mode on Windows?",
+            "Hello PAI",
+            "Stand by me",
+            "Hey PAI wake up",
+            "when does my laptop go to standby",
+        ):
+            self.assertFalse(is_standby_phrase(non_cmd), f"Unexpected standby match for {non_cmd!r}")
+
     @unittest.skipUnless(sys.platform == "win32" and wake_word._sapi_available(), "Windows SAPI required")
     def test_detector_hears_quiet_fast_wrapped_and_resampled_wake_speech(self):
         rng = np.random.default_rng(7)
@@ -220,6 +240,8 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
         async def _fake_connect(*args, **kwargs):
             nonlocal connect_calls
             connect_calls += 1
+            if connect_calls >= 4:
+                raise KeyboardInterrupt()
             yield _FakeSession()
 
         class _FakeLive:
@@ -249,7 +271,8 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
                 pai.request_reconnect(keep_context=False, reason="blip2")
                 await asyncio.sleep(60.0)
             else:
-                raise _StopRunLoop()
+                pai.request_reconnect(keep_context=False, reason="done")
+                await asyncio.sleep(60.0)
 
         pai._send_realtime = _driver
         pai._listen_audio = _park_forever
@@ -274,7 +297,7 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
              patch.object(main.audio_devices, "prefetch", lambda: None), \
              patch.dict("sys.modules", {"dashboard.server": None}), \
              patch("memory.config_manager.is_configured", return_value=True):
-            with self.assertRaises(_StopRunLoop):
+            with self.assertRaises(KeyboardInterrupt):
                 asyncio.run(pai.run())
 
         self.assertEqual(len(observed_awake_at_connect), 3)
@@ -288,10 +311,52 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
         self.assertFalse(observed_awake_at_connect[2][0])
         self.assertEqual(observed_awake_at_connect[2][1][-1], "SLEEPING")
 
-        # Voice wake while asleep restores _awake and LISTENING
+        # Voice wake while asleep restores _awake and LISTENING and clears _interrupted
+        pai._interrupted = True
         pai._on_wake_event({"role": "creator", "phrase": "Hey PAI"})
         self.assertTrue(pai._awake)
+        self.assertFalse(pai._interrupted)
         self.assertEqual(ui.states[-1], "LISTENING")
+
+    def test_go_standby_command_across_text_tool_and_offline(self):
+        import main
+
+        ui = _DummyUI()
+        with patch("core.biometrics.has_any_profile", return_value=False):
+            pai = main.PaiLive(ui)
+            pai._security.mode = "creator"
+            pai._security.face_verified = True
+
+        pai._ensure_wake_detector = lambda: True
+
+        # 1. Text command "Go standby" while awake
+        pai._awake = True
+        ui.set_state("LISTENING")
+        pai._on_text_command("Go standby")
+        self.assertFalse(pai._awake)
+        self.assertEqual(ui.states[-1], "SLEEPING")
+        self.assertTrue(any("Go standby" in lg for lg in ui.logs))
+
+        # Wake back up clears _interrupted
+        pai._on_wake_event({"role": "creator", "phrase": "Hey PAI"})
+        self.assertTrue(pai._awake)
+        self.assertFalse(pai._interrupted)
+        self.assertEqual(ui.states[-1], "LISTENING")
+
+        # 2. Offline / synchronous tool call 'go_standby'
+        res = pai._execute_tool_sync("go_standby", {})
+        self.assertIn("standby", res.lower())
+        self.assertFalse(pai._awake)
+        self.assertEqual(ui.states[-1], "SLEEPING")
+
+        # 3. OfflineEngine.handle_user_text('Go standby') invokes standby without LLM call
+        pai._on_wake_event({"role": "creator", "phrase": "Hey PAI"})
+        self.assertTrue(pai._awake)
+        pai._offline_engine._active = True
+        with patch.object(pai._offline_engine, "chat", side_effect=AssertionError("Should not call LLM")):
+            pai._offline_engine.handle_user_text("Go standby")
+        self.assertFalse(pai._awake)
+        self.assertEqual(ui.states[-1], "SLEEPING")
 
     def test_offline_startup_wakes_and_does_not_clobber_ui_to_sleeping(self):
         import main

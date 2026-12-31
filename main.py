@@ -143,6 +143,7 @@ PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
 #
 # It is reassigned on every connect, so a model that runs out of quota is
 # stepped over and the assistant keeps talking instead of failing to start.
+from core.wake_word import is_standby_phrase
 LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
@@ -552,6 +553,18 @@ TOOL_DECLARATIONS = [
             "required": [],
         },
     },
+    {
+        "name": "go_standby",
+        "description": (
+            "Put PAI into standby/sleep mode immediately when the user says 'Go standby' "
+            "or asks you to enter standby mode. Stops listening until woken by wake word."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+            "required": [],
+        },
+    },
 ]
 
 class _ReconnectSignal(Exception):
@@ -676,6 +689,7 @@ class PaiLive:
             output_device_idx_fn=lambda: audio_devices.resolve(get_output_device(), "output"),
             on_speech_activity_fn=lambda: setattr(self, "_last_user_speech", time.monotonic()),
             execute_tool_fn=self._execute_tool_sync,
+            on_standby_fn=lambda: self._enter_standby("standby command ('Go standby')"),
         )
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
@@ -1045,6 +1059,7 @@ class PaiLive:
     ) -> None:
         was_awake = self._awake
         self._awake = True
+        self._interrupted = False
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
         if self._wake_detector:
             self._wake_detector.reset_state()
@@ -1073,6 +1088,33 @@ class PaiLive:
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
         self.ui.write_log(f"SYS: Sleeping — {reason}.")
+
+    def _enter_standby(self, reason: str = "standby command ('Go standby')") -> None:
+        """Enter voice-wake standby/sleep cleanly from any text, live, or offline channel."""
+        if self._offline_engine.active:
+            self._offline_engine.interrupt()
+        self._interrupted = True
+        q = self.audio_in_queue
+        if q:
+            while True:
+                try:
+                    q.get_nowait()
+                except Exception:
+                    break
+        self._visemes.reset()
+        self._play_cursor = 0.0
+        if self._turn_done_event:
+            self._turn_done_event.clear()
+        self._wake_enabled = True
+        self._ensure_wake_detector()
+        self.sleep(reason=reason)
+
+    def _maybe_handle_standby_phrase(self, text: str) -> bool:
+        """Intercept 'Go standby' immediately without sending a conversational reply."""
+        if not is_standby_phrase(text):
+            return False
+        self._enter_standby(reason="standby command ('Go standby')")
+        return True
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1993,6 +2035,8 @@ class PaiLive:
             return
         if self._maybe_handle_dev_mode_phrase(text):
             return
+        if self._maybe_handle_standby_phrase(text):
+            return
         if not self._loop or not self.session:
             if self._offline_engine.active:
                 if self._wake_enabled and not self._awake:
@@ -2352,6 +2396,9 @@ class PaiLive:
             if name == "system_status":
                 self._play_task_sfx(name, args)
                 return str(get_system_status())
+            if name == "go_standby":
+                self._enter_standby("standby command ('Go standby')")
+                return "Standby engaged."
             if self._action_registry.has(name):
                 self._play_task_sfx(name, args)
                 if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
@@ -2498,6 +2545,10 @@ class PaiLive:
                         f"is arriving with this result. Reply once, from what you actually see "
                         f"in it."
                     )
+
+            elif name == "go_standby":
+                self._enter_standby("standby command ('Go standby')")
+                result = "Entering standby."
 
             elif name == "close_camera":
                 self.ui.stop_camera_stream()
@@ -2860,6 +2911,8 @@ class PaiLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                if self._awake and is_standby_phrase(" ".join(in_buf).strip()):
+                                    self._enter_standby("standby command ('Go standby')")
                                 u_emo, u_int = infer_emotion_from_text(txt)
                                 if u_emo != "calm":
                                     self._emotion_engine.set(u_emo, u_int, reason="user_tone")
@@ -2887,6 +2940,11 @@ class PaiLive:
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
                                 if self._check_and_handle_name_violation(full_in):
+                                    in_buf = []
+                                    out_buf = []
+                                    self._visemes.reset()
+                                    continue
+                                if self._maybe_handle_standby_phrase(full_in):
                                     in_buf = []
                                     out_buf = []
                                     self._visemes.reset()
@@ -3799,10 +3857,15 @@ class PaiLive:
                     _conn_backoff = 3
                     continue
 
-                # Network / timeout errors — log clearly and back off
-                is_net_err = any(k in err_str for k in (
-                    "TimeoutError", "timed out", "getaddrinfo", "CancelledError",
-                    "ConnectionRefusedError", "OSError", "Cannot connect",
+                # Network / timeout errors — check exception types as well as message text
+                _err_low = f"{type(e).__name__} {err_str}".lower()
+                is_net_err = isinstance(
+                    e, (TimeoutError, OSError, ConnectionError, asyncio.TimeoutError)
+                ) or any(k in _err_low for k in (
+                    "timeouterror", "timed out", "timeout", "getaddrinfo",
+                    "cancellederror", "connectionrefusederror", "connectionerror",
+                    "oserror", "cannot connect", "network", "unreachable",
+                    "name resolution", "clientconnectorerror",
                 ))
                 if is_net_err:
                     _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)

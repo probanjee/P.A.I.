@@ -22,6 +22,7 @@ import requests
 import sounddevice as sd
 
 from core.emotion import infer_emotion_from_text
+from core.wake_word import is_standby_phrase
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 _SAMPLE_RATE = 16000
@@ -268,6 +269,7 @@ class OllamaOfflineEngine:
         output_device_idx_fn: Callable[[], int | None],
         on_speech_activity_fn: Callable[[], None] | None = None,
         execute_tool_fn: Callable[[str, dict], str] | None = None,
+        on_standby_fn: Callable[[], None] | None = None,
     ):
         self.ui = ui
         self._is_awake = is_awake_fn
@@ -278,6 +280,7 @@ class OllamaOfflineEngine:
         self._out_dev_fn = output_device_idx_fn
         self._on_speech_activity = on_speech_activity_fn or (lambda: None)
         self._exec_tool = execute_tool_fn
+        self._on_standby = on_standby_fn
 
         self._active = False
         self._model = ""
@@ -527,6 +530,10 @@ class OllamaOfflineEngine:
 
     def handle_user_text(self, text: str) -> None:
         if not self._active or not text.strip():
+            return
+        if is_standby_phrase(text) and self._on_standby is not None:
+            self.interrupt()
+            self._on_standby()
             return
         with self._turn_lock:
             self.ui.set_state("THINKING")

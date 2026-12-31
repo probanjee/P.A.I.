@@ -553,6 +553,24 @@ def match_wake_phrase(
     return None
 
 
+_STANDBY_PHRASE_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|hi|well)\s+)?"
+    r"(?:(?:pai|pi|pie|p\s*a\s*i|prosenjit|prosonjit|prasenjit)\s+)?"
+    r"(?:please\s+)?"
+    r"(?:go\s+(?:to\s+|on\s+|into\s+)?stand\s*by(?:\s+mode)?|stand\s*by\s+now)"
+    r"(?:\s+(?:please|now|sir))?$"
+)
+
+
+def is_standby_phrase(text: str) -> bool:
+    """Return True if *text* is a direct 'Go standby' sleep command."""
+    norm = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
+        return False
+    return bool(_STANDBY_PHRASE_RE.match(norm))
+
+
 _HANNING_256 = np.hanning(_SUBFRAME_SAMPLES).astype(np.float32)
 
 
