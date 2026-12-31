@@ -7289,6 +7289,8 @@ class PaiUI:
 
         set_windows_app_identity()
         self._app = QApplication.instance() or QApplication(sys.argv)
+        from core.new_year import install_new_year_celebration
+        self._new_year = install_new_year_celebration(self._app)
         apply_qt_identity(self._app)
         self._app.setStyle("Fusion")
         from startup_splash import StartupSplash

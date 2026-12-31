@@ -124,10 +124,10 @@ def _open_browser_url(url: str) -> bool:
         print(f"[SendMessage] ⚠️ Could not open browser: {e}")
         return False
 
-def _search_in_app(query: str) -> None:
+def _search_in_app(query: str, shortcut: tuple[str, ...] | None = None) -> None:
     _require_pyautogui()
     os_name = _get_os()
-    search_hotkey = ("command", "f") if os_name == "mac" else ("ctrl", "f")
+    search_hotkey = shortcut or (("command", "f") if os_name == "mac" else ("ctrl", "f"))
 
     pyautogui.hotkey(*search_hotkey)
     time.sleep(0.5)
@@ -139,7 +139,14 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
         return f"Could not open {app_name}."
 
     time.sleep(1.0)
-    _search_in_app(receiver)
+    is_wa = "whatsapp" in (app_name or "").lower()
+    _search_in_app(
+        receiver,
+        shortcut=("ctrl", "k") if is_wa else None,
+    )
+    if is_wa:
+        pyautogui.press("down")
+        time.sleep(0.25)
     pyautogui.press("enter")
     time.sleep(0.8)
 
@@ -187,10 +194,10 @@ def _send_whatsapp(receiver: str, message: str) -> str:
         print(f"[SendMessage] {why} — typing blind.")
         return _desktop_send("WhatsApp", receiver, message)
 
-    sent, failure = transport.send_message_to(receiver, message)
+    sent, info = transport.send_message_to(receiver, message)
     if sent:
-        return f"Message sent to {receiver} via WhatsApp."
-    return (f"The message to {receiver} was NOT sent on WhatsApp: {failure}. "
+        return f"Message sent to {info or receiver} via WhatsApp."
+    return (f"The message to {receiver} was NOT sent on WhatsApp: {info}. "
             f"Tell the user plainly that it was not sent, and why - do not "
             f"say it was sent.")
 

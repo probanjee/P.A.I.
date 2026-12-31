@@ -136,19 +136,84 @@ class WhatsAppDesktopWatcher:
         cur = self._read_active_header(page)
         if verify_whatsapp_header(contact, cur):
             return True
+
+        # Ensure search bar is visible (some layouts collapse it under a Search button)
+        search_box = None
         for sel in (
             "div[contenteditable='true'][data-tab='3']",
             "div[role='textbox'][aria-label*='Search']",
+            "div[aria-label='Search input textbox']",
+            "input[aria-label*='Search']",
+            "#side div[contenteditable='true']",
         ):
-            box = page.query_selector(sel)
-            if box:
-                box.click()
-                box.fill(contact)
-                time.sleep(0.9)
-                page.keyboard.press("Enter")
-                time.sleep(0.8)
-                return verify_whatsapp_header(contact, self._read_active_header(page))
-        return False
+            search_box = page.query_selector(sel)
+            if search_box:
+                break
+
+        if search_box is None:
+            for btn_sel in ("button[aria-label*='Search']", "button[aria-label*='New chat']"):
+                btn = page.query_selector(btn_sel)
+                if btn:
+                    btn.click()
+                    time.sleep(0.35)
+                    break
+            for sel in (
+                "div[contenteditable='true'][data-tab='3']",
+                "div[role='textbox'][aria-label*='Search']",
+                "div[aria-label='Search input textbox']",
+                "input[aria-label*='Search']",
+                "#side div[contenteditable='true']",
+            ):
+                search_box = page.query_selector(sel)
+                if search_box:
+                    break
+
+        if search_box is None:
+            # Universal WhatsApp Web search shortcut fallback
+            page.keyboard.press("Control+Alt+Slash")
+            time.sleep(0.35)
+        else:
+            search_box.click()
+            time.sleep(0.15)
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Backspace")
+            page.keyboard.type(contact, delay=22)
+
+        time.sleep(0.95)
+
+        # Click the best matching contact row in sidebar results directly instead of blind Enter
+        exp = " ".join((contact or "").strip().lower().split())
+        best_row = None
+        best_rank = 0
+        for row in (page.query_selector_all("#pane-side div[role='listitem'], #pane-side div[role='row'], div[role='listitem']") or []):
+            try:
+                title_el = row.query_selector("span[dir='auto'][title]")
+                txt = (
+                    (title_el.get_attribute("title") if title_el else "")
+                    or row.inner_text()
+                    or ""
+                ).strip()
+                norm_txt = " ".join(txt.lower().split())
+                if not norm_txt:
+                    continue
+                if norm_txt == exp or norm_txt.splitlines()[0] == exp:
+                    best_row = row
+                    best_rank = 3
+                    break
+                if verify_whatsapp_header(contact, txt) and best_rank < 2:
+                    best_row = row
+                    best_rank = 2
+            except Exception:
+                continue
+
+        if best_row is not None:
+            best_row.click()
+        else:
+            page.keyboard.press("ArrowDown")
+            time.sleep(0.15)
+            page.keyboard.press("Enter")
+        time.sleep(0.8)
+        return verify_whatsapp_header(contact, self._read_active_header(page))
 
     def send_dom_reply(
         self,
@@ -185,6 +250,8 @@ class WhatsAppDesktopWatcher:
                 for sel in (
                     "#main footer div[contenteditable='true'][data-tab='10']",
                     "#main footer div[role='textbox']",
+                    "#main footer div[contenteditable='true']",
+                    "[data-testid='conversation-compose-box-input']",
                 ):
                     composer = page.query_selector(sel)
                     if composer:
@@ -192,16 +259,32 @@ class WhatsAppDesktopWatcher:
                 if composer is None:
                     return False, "Could not locate WhatsApp message input box."
 
+                pre_count = len(page.query_selector_all("#main div.message-out") or [])
                 composer.click()
-                page.keyboard.type(reply_text, delay=random.randint(14, 34))
+                lines = (reply_text or "").splitlines() or [reply_text]
+                for idx, line in enumerate(lines):
+                    if line:
+                        page.keyboard.type(line, delay=random.randint(14, 34))
+                    if idx < len(lines) - 1:
+                        page.keyboard.down("Shift")
+                        page.keyboard.press("Enter")
+                        page.keyboard.up("Shift")
+                        time.sleep(0.05)
+
                 time.sleep(random.uniform(0.25, 0.55))
-                page.keyboard.press("Enter")
-                time.sleep(0.7)
+                send_btn = page.query_selector("#main footer button[aria-label='Send'], #main footer span[data-icon='send']")
+                if send_btn is not None:
+                    send_btn.click()
+                else:
+                    page.keyboard.press("Enter")
+                time.sleep(0.75)
 
                 # Confirm the sent bubble appears in this open chat
-                outs = page.query_selector_all("#main div.message-out span.selectable-text")
+                outs = page.query_selector_all("#main div.message-out span.selectable-text") or []
+                outs_boxes = page.query_selector_all("#main div.message-out") or []
                 last_out = outs[-1].inner_text().strip() if outs else ""
-                if reply_text[:24].strip() in last_out or last_out:
+                head = (reply_text.splitlines()[0][:24] if reply_text else "").strip()
+                if len(outs_boxes) > pre_count or (head and head in last_out):
                     return True, f"Sent WhatsApp message to {actual_hdr}."
                 return False, "Typed text could not be confirmed in outgoing bubble."
             except Exception as e:

@@ -1,5 +1,61 @@
 [
   {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\a_superhero_pomeranian_fluffy_white__20261231_182917.png",
+    "name": "a_superhero_pomeranian_fluffy_white__20261231_182917.png",
+    "kind": "holo_image",
+    "label": "a superhero Pomeranian, fluffy white fur, wearing a tiny red",
+    "created_at": "2026-12-31T18:29:27"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface\\core\\renderer.py",
+    "name": "renderer.py",
+    "kind": "code",
+    "label": "Project 'HoloPhoneInterface' file",
+    "created_at": "2026-12-31T16:26:31"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface\\main.py",
+    "name": "main.py",
+    "kind": "code",
+    "label": "Project 'HoloPhoneInterface' file",
+    "created_at": "2026-12-31T16:26:23"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface\\ui\\window.py",
+    "name": "window.py",
+    "kind": "code",
+    "label": "Project 'HoloPhoneInterface' file",
+    "created_at": "2026-12-31T16:26:19"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface\\ui\\elements.py",
+    "name": "elements.py",
+    "kind": "code",
+    "label": "Project 'HoloPhoneInterface' file",
+    "created_at": "2026-12-31T16:26:11"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface\\ui\\config.py",
+    "name": "config.py",
+    "kind": "code",
+    "label": "Project 'HoloPhoneInterface' file",
+    "created_at": "2026-12-31T16:26:02"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloPhoneInterface",
+    "name": "HoloPhoneInterface",
+    "kind": "project",
+    "label": "Create a holographic phone interface visualization using Python graphics librari",
+    "created_at": "2026-12-31T16:25:57"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\holo_interface_prompt.txt",
+    "name": "holo_interface_prompt.txt",
+    "kind": "file",
+    "label": "holo_interface_prompt.txt",
+    "created_at": "2026-12-31T16:24:37"
+  },
+  {
     "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\pai_code.py",
     "name": "pai_code.py",
     "kind": "code",
