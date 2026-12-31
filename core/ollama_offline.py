@@ -374,7 +374,14 @@ class OllamaOfflineEngine:
         if not self._active:
             return
         if self._is_wake_enabled() and not self._is_awake():
-            self._wake_feed(indata)
+            if not self.ui.muted:
+                try:
+                    x = np.asarray(indata, dtype=np.float32).reshape(-1) / 32768.0
+                    rms = float(np.sqrt(np.mean(x * x) + 1e-12)) if x.size else 0.0
+                    self.ui.set_audio_level(min(0.45, rms * 5.0) if rms > 0.0018 else 0.0)
+                except Exception:
+                    pass
+                self._wake_feed(indata)
             return
         if self.ui.muted or self._speaking:
             return
@@ -404,11 +411,11 @@ class OllamaOfflineEngine:
 
         if not self._speech_active:
             if rms < self._noise_rms:
-                self._noise_rms = 0.85 * self._noise_rms + 0.15 * max(0.002, rms)
-            elif rms < min(0.018, self._noise_rms * 2.0 + 0.004):
+                self._noise_rms = 0.85 * self._noise_rms + 0.15 * max(0.0008, rms)
+            elif rms < min(0.016, self._noise_rms * 2.0 + 0.004):
                 self._noise_rms = 0.96 * self._noise_rms + 0.04 * rms
 
-        thresh = max(0.014, min(0.032, self._noise_rms * 2.3))
+        thresh = max(0.0050, min(0.024, self._noise_rms * 2.25))
         if rms >= thresh:
             if not self._speech_active:
                 self._speech_active = True

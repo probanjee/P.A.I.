@@ -42,9 +42,9 @@ _SUBFRAME_SAMPLES = 256          # 16 ms at 16 kHz
 _SUBFRAME_SECS = _SUBFRAME_SAMPLES / float(SAMPLE_RATE)
 _FIRE_COOLDOWN_SECS = 2.0        # suppress duplicate fires right after waking
 
-_SPEECH_PREROLL_SECS = 0.42
-_SPEECH_HANGOVER_SECS = 0.46
-_SPEECH_MIN_VOICED_SECS = 0.24
+_SPEECH_PREROLL_SECS = 0.50
+_SPEECH_HANGOVER_SECS = 0.42
+_SPEECH_MIN_VOICED_SECS = 0.16
 _SPEECH_MAX_UTTERANCE_SECS = 3.80
 
 
@@ -82,6 +82,9 @@ WAKE_RULES: dict[str, dict] = {
             "hey proshenjit",
             "hey proshanjit",
             "hey pro sen jit",
+            "hey pro sun jit",
+            "hey pro shon jit",
+            "hey pro san jit",
             "hey prosen jeet",
             "hey prasen jeet",
             "hi prosenjit",
@@ -98,6 +101,28 @@ try:
 except Exception:
     _sosfiltfilt = None
     _SPEECH_BP_SOS = None
+
+
+def _prepare_raw_for_sapi(pcm_int16: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Lightly condition captured mic audio for SAPI without step-edge padding.
+
+    The segmented utterance already starts with 0.50 s of continuous ambient
+    preroll and ends with 0.42 s of trailing overhang. Prepending digital zeros
+    creates an abrupt 0 -> noise step that makes Windows SAPI hallucinate filler
+    words or fail endpointing; keeping the continuous ambient buffer intact while
+    gently boosting quiet microphones yields the highest recognition confidence.
+    """
+    x = np.asarray(pcm_int16, dtype=np.float32).reshape(-1) / 32768.0
+    if x.size == 0:
+        return np.zeros(0, dtype=np.int16)
+    x = x - float(np.mean(x))
+
+    # Clear short ambient floor noise gently (do not over-amplify room fan noise).
+    pk = float(np.max(np.abs(x)))
+    if pk > 1e-4 and pk < 0.06:
+        gain = min(12.0, 0.22 / pk)
+        x = x * gain
+    return np.clip(x * 32767.0, -32767, 32767).astype(np.int16)
 
 
 def _clean_speech_for_sapi(pcm_int16: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
@@ -163,6 +188,13 @@ def _clean_speech_for_sapi(pcm_int16: np.ndarray, sr: int = SAMPLE_RATE) -> np.n
     if pk > 1e-4:
         x = x * (0.70 / pk)
 
+    # Taper ends smoothly before padding so residual noise never forms a hard step edge
+    taper = min(int(0.02 * sr), x.size // 4)
+    if taper > 1:
+        ramp = np.linspace(0.0, 1.0, taper, dtype=np.float32)
+        x[:taper] *= ramp
+        x[-taper:] *= ramp[::-1]
+
     # Clean short silence padding so SAPI sees crisp utterance boundaries
     pad = np.zeros(int(0.24 * sr), dtype=np.float32)
     x = np.concatenate([pad, x, pad])
@@ -194,7 +226,15 @@ $rec.InitialSilenceTimeout = [TimeSpan]::Zero
 $rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)
 $rec.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(550)
 
-$gCreator = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder((New-Object System.Speech.Recognition.Choices @(
+$optPrefix = New-Object System.Speech.Recognition.Choices @(
+    "um", "uh", "ah", "ok", "okay", "please"
+)
+$optSuffix = New-Object System.Speech.Recognition.Choices @(
+    "please", "wake up", "wake me up", "listen", "listen to me",
+    "are you there"
+)
+
+$cCreatorExact = New-Object System.Speech.Recognition.Choices @(
     "hey pai",
     "hey pi",
     "hey pie",
@@ -213,11 +253,29 @@ $gCreator = New-Object System.Speech.Recognition.Grammar((New-Object System.Spee
     "hi pai wake up",
     "hey pai wake me up",
     "pai wake up"
-)))))
+)
+$gCreator = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder $cCreatorExact))
 $gCreator.Name = "creator"
+$gCreator.Priority = 10
 $gCreator.Weight = 1.0
 
-$gNormal = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder((New-Object System.Speech.Recognition.Choices @(
+$cCreatorWrap = New-Object System.Speech.Recognition.Choices @(
+    "hey pai",
+    "hey p a i",
+    "hey pai wake up",
+    "hey pai wake me up",
+    "pai wake up"
+)
+$gbCreatorWrap = New-Object System.Speech.Recognition.GrammarBuilder
+$gbCreatorWrap.Append($optPrefix, 0, 1)
+$gbCreatorWrap.Append($cCreatorWrap)
+$gbCreatorWrap.Append($optSuffix, 0, 1)
+$gCreatorWrap = New-Object System.Speech.Recognition.Grammar($gbCreatorWrap)
+$gCreatorWrap.Name = "creator_wrap"
+$gCreatorWrap.Priority = 4
+$gCreatorWrap.Weight = 0.85
+
+$cNormalExact = New-Object System.Speech.Recognition.Choices @(
     "hey prosenjit",
     "hey prosonjit",
     "hey prasenjit",
@@ -225,16 +283,62 @@ $gNormal = New-Object System.Speech.Recognition.Grammar((New-Object System.Speec
     "hey proshenjit",
     "hey proshanjit",
     "hey pro sen jit",
+    "hey pro sun jit",
+    "hey pro shon jit",
+    "hey pro san jit",
     "hey prosen jeet",
     "hey prasen jeet",
     "hi prosenjit",
     "hey prosenjit wake up"
-)))))
+)
+$gNormal = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder $cNormalExact))
 $gNormal.Name = "normal"
+$gNormal.Priority = 10
 $gNormal.Weight = 1.0
 
+$cNormalWrap = New-Object System.Speech.Recognition.Choices @(
+    "hey prosenjit",
+    "hey prosonjit",
+    "hey prasenjit",
+    "hey prosanjit",
+    "hey proshenjit",
+    "hey proshanjit",
+    "hey pro sen jit",
+    "hey pro sun jit",
+    "hey pro shon jit",
+    "hey pro san jit",
+    "hey prosen jeet",
+    "hey prasen jeet",
+    "hey prosenjit wake up"
+)
+$gbNormalWrap = New-Object System.Speech.Recognition.GrammarBuilder
+$gbNormalWrap.Append($optPrefix, 0, 1)
+$gbNormalWrap.Append($cNormalWrap)
+$gbNormalWrap.Append($optSuffix, 0, 1)
+$gNormalWrap = New-Object System.Speech.Recognition.Grammar($gbNormalWrap)
+$gNormalWrap.Name = "normal_wrap"
+$gNormalWrap.Priority = 4
+$gNormalWrap.Weight = 0.85
+
+# Competing common-speech / noise grammar so casual non-wake remarks do not
+# get forced onto the closest sounding wake token.
+$cIgnore = New-Object System.Speech.Recognition.Choices @(
+    "what time is it", "what is the weather today", "turn on the lights",
+    "hello world", "hey guy", "hey my friend", "hi everyone",
+    "okay everyone lets go", "good morning", "how are you", "never mind",
+    "excuse me", "thank you", "bye", "good bye", "goodbye", "hey bye",
+    "bye bye", "yes", "no", "okay", "ok", "hello"
+)
+$gIgnore = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder $cIgnore))
+$gIgnore.Name = "ignore"
+$gIgnore.Priority = 2
+$gIgnore.Weight = 0.85
+
 $rec.LoadGrammar($gCreator)
+$rec.LoadGrammar($gCreatorWrap)
 $rec.LoadGrammar($gNormal)
+$rec.LoadGrammar($gNormalWrap)
+$rec.LoadGrammar($gIgnore)
 
 Write-Output "READY"
 [Console]::Out.Flush()
@@ -403,13 +507,20 @@ def match_wake_phrase(
     Uses SAPI's winning grammar directly when above threshold and falls back to
     fuzzy phonetic normalization against dictation output.
     """
+    if grammar == "ignore":
+        return None
+
     norm = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
     norm = re.sub(r"\s+", " ", norm).strip()
 
-    if grammar == "creator" and conf >= threshold:
-        return "creator"
-    if grammar == "normal" and conf >= threshold:
-        return "normal"
+    if grammar == "creator":
+        return "creator" if conf >= threshold else None
+    if grammar == "creator_wrap":
+        return "creator" if conf >= max(threshold, 0.72) else None
+    if grammar == "normal":
+        return "normal" if conf >= threshold else None
+    if grammar == "normal_wrap":
+        return "normal" if conf >= max(threshold, 0.65) else None
 
     if not norm:
         return None
@@ -423,7 +534,7 @@ def match_wake_phrase(
             return "creator"
 
     if re.search(
-        r"\b(hey|hi)\s+(prosenjit|prosonjit|prasenjit|prosanjit|proshenjit|proshanjit|pro\s*sen\s*j(?:it|eet))(\s+wake\s+up)?\b",
+        r"\b(hey|hi)\s+(prosenjit|prosonjit|prasenjit|prosanjit|proshenjit|proshanjit|pro\s*(?:sen|sun|shon|san)\s*j(?:it|eet))(\s+wake\s+up)?\b",
         norm,
     ):
         return "normal"
@@ -607,7 +718,7 @@ class WakeWordDetector:
 
         # Sample-accurate timeline (seconds)
         self._t = 0.0
-        self._noise_rms = 0.004
+        self._noise_rms = 0.0022
 
         # Utterance segmenter
         self._preroll: deque[np.ndarray] = deque(
@@ -670,13 +781,20 @@ class WakeWordDetector:
             self._speech_silence_secs = 0.0
             self._sub_remainder = np.zeros(0, dtype=np.int16)
 
-    def feed(self, frame_int16) -> None:
+    def feed(self, frame_int16, sr: int = SAMPLE_RATE) -> None:
         """Non-blocking mic callback entry point (copies & queues raw PCM16)."""
         if not self._running:
             return
         try:
             arr = np.asarray(frame_int16, dtype=np.int16)
             data = arr[:, 0].copy() if arr.ndim > 1 else arr.reshape(-1).copy()
+            if sr and int(sr) != SAMPLE_RATE and data.size >= 2:
+                n_out = max(1, int(round(data.size * (float(SAMPLE_RATE) / float(sr)))))
+                xp = np.linspace(0.0, 1.0, num=data.size, endpoint=False)
+                xq = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
+                data = np.clip(
+                    np.interp(xq, xp, data.astype(np.float32)), -32767, 32767
+                ).astype(np.int16)
             self._queue.put_nowait(data)
         except queue.Full:
             pass
@@ -742,15 +860,19 @@ class WakeWordDetector:
         # noise never pushes speech_thresh above normal conversational volume.
         if not self._speech_active:
             if feat.rms < self._noise_rms:
-                self._noise_rms = 0.85 * self._noise_rms + 0.15 * max(0.0015, feat.rms)
-            elif feat.rms < min(0.018, self._noise_rms * 2.0 + 0.005):
+                self._noise_rms = 0.85 * self._noise_rms + 0.15 * max(0.0008, feat.rms)
+            elif feat.rms < min(0.016, self._noise_rms * 2.0 + 0.004):
                 self._noise_rms = 0.96 * self._noise_rms + 0.04 * feat.rms
 
-        # Utterance segmentation (broadband speech energy — no clap gating)
-        speech_thresh = max(0.011, min(0.026, self._noise_rms * 2.1))
+        # Utterance segmentation (broadband speech energy — works across quiet & normal mics)
+        speech_thresh = max(0.0042, min(0.022, self._noise_rms * 2.25))
         is_speech_frame = (
             feat.rms >= speech_thresh
-            and (feat.speech_band_ratio >= 0.20 or feat.hi_ratio < 0.80)
+            and (
+                feat.speech_band_ratio >= 0.14
+                or feat.hi_ratio < 0.86
+                or feat.rms >= max(0.0060, self._noise_rms * 3.0)
+            )
         )
 
         if is_speech_frame:
@@ -797,7 +919,7 @@ class WakeWordDetector:
             return
 
         audio = np.concatenate(frames)
-        if float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2))) < 0.006:
+        if float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2))) < 0.0022:
             return
 
         # In live threaded mode, offload blocking SAPI decode so the 16 ms clap
@@ -813,28 +935,46 @@ class WakeWordDetector:
 
     def _recognize_utterance(self, audio: np.ndarray, now: float) -> None:
         raw_rms = float(np.sqrt(np.mean((audio.astype(np.float32) / 32768.0) ** 2)))
-        cleaned = _clean_speech_for_sapi(audio, sr=SAMPLE_RATE)
-        res = self._sapi.recognize(cleaned, sr=SAMPLE_RATE)
-        if not res:
-            self._logger(f"Speech check ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}): no SAPI response")
+
+        # Dual-pass SAPI recognition: try peak-normalized raw PCM first (preserves
+        # natural fast/accented formants), then fall back to denoised PCM if raw
+        # failed or was rejected by noise.
+        candidates = (
+            ("raw", _prepare_raw_for_sapi(audio, sr=SAMPLE_RATE)),
+            ("clean", _clean_speech_for_sapi(audio, sr=SAMPLE_RATE)),
+        )
+        best_match: tuple[str, str, float, str] | None = None
+        last_diag = ("", "", 0.0, "")
+
+        for pass_name, pcm_cand in candidates:
+            res = self._sapi.recognize(pcm_cand, sr=SAMPLE_RATE)
+            if not res:
+                continue
+            if res.get("error"):
+                self._logger(f"SAPI error ({pass_name}): {res.get('error')}")
+                continue
+            grammar = str(res.get("grammar") or "")
+            text = str(res.get("text") or "").strip()
+            conf = float(res.get("conf") or 0.0)
+            last_diag = (pass_name, grammar, conf, text)
+            role = match_wake_phrase(text, grammar=grammar, conf=conf, threshold=self._threshold)
+            if role is not None:
+                best_match = (role, text, conf, pass_name)
+                break
+
+        if best_match is None:
+            p_name, g_name, c_val, t_val = last_diag
+            if p_name:
+                self._logger(
+                    f"Speech ignored ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}, {p_name}): "
+                    f"grammar={g_name!r} text={t_val!r} conf={c_val:.2f}"
+                )
+            else:
+                self._logger(f"Speech check ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}): no SAPI response")
             return
 
-        if res.get("error"):
-            self._logger(f"SAPI error: {res.get('error')}")
-            return
-
-        grammar = str(res.get("grammar") or "")
-        text = str(res.get("text") or "").strip()
-        conf = float(res.get("conf") or 0.0)
-        role = match_wake_phrase(text, grammar=grammar, conf=conf, threshold=self._threshold)
-        if role is None:
-            self._logger(
-                f"Speech ignored ({audio.size / SAMPLE_RATE:.2f}s, rms={raw_rms:.3f}): "
-                f"grammar={grammar!r} text={text!r} conf={conf:.2f}"
-            )
-            return
-
-        self._logger(f"Phrase matched: role={role} text='{text}' conf={conf:.2f} (rms={raw_rms:.3f})")
+        role, text, conf, pass_name = best_match
+        self._logger(f"Phrase matched ({pass_name}): role={role} text='{text}' conf={conf:.2f} (rms={raw_rms:.3f})")
         event = None
         with self._state_lock:
             if (now - self._last_fire_ts) >= _FIRE_COOLDOWN_SECS:

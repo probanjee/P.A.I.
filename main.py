@@ -712,14 +712,17 @@ class PaiLive:
 
         # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
-        # It is True whenever wake word is OFF, so default behaviour is unchanged.
+        # P.A.I. starts awake on first unlocked boot, auto-sleeps after silence,
+        # and wakes again via local voice detection ('Hey PAI' / 'Hey Prosenjit').
         self._wake_enabled     = True
-        self._awake            = not self._wake_enabled
+        self._awake            = False
+        self._initial_boot_pending = True
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         self._pending_wake_greeting: str | None = None
         self._wake_auth_busy   = False
         self._wake_banner_shown = False
+        self._standby_wake_active = False
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -1083,6 +1086,95 @@ class PaiLive:
                 continue
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason="no speech for 2 minutes")
+
+    async def _run_standby_wake_wait(self, delay: float) -> None:
+        """Listen passively for wake words while disconnected & asleep (unless locked/offline)."""
+        if (
+            self._security.is_locked()
+            or not self._wake_enabled
+            or self._awake
+            or self._offline_engine.active
+            or self._mic_stream_open
+        ):
+            await asyncio.sleep(delay)
+            return
+
+        if not self._ensure_wake_detector():
+            await asyncio.sleep(delay)
+            return
+
+        stop_ev = threading.Event()
+
+        def _worker():
+            stream = None
+            try:
+                mic_dev = audio_devices.resolve(get_input_device(), "input")
+                dev_info = None
+                try:
+                    dev_info = sd.query_devices(mic_dev, "input")
+                except Exception:
+                    pass
+                rates = [SEND_SAMPLE_RATE]
+                if dev_info and dev_info.get("default_samplerate"):
+                    nat = int(round(float(dev_info["default_samplerate"])))
+                    if nat not in rates:
+                        rates.append(nat)
+                for sr_try in rates:
+                    try:
+                        def _cb(indata, frames, ti, status, _sr=sr_try):
+                            if stop_ev.is_set() or self._awake or self._mic_stream_open or self._offline_engine.active:
+                                return
+                            if not self.ui.muted:
+                                lvl = _pcm_level(indata)
+                                self.ui.set_audio_level(min(0.45, lvl * 0.65) if lvl > 0 else 0.0)
+                                det = self._wake_detector
+                                if det is not None:
+                                    det.feed(indata, sr=_sr)
+
+                        stream = sd.InputStream(
+                            samplerate=sr_try,
+                            channels=CHANNELS,
+                            dtype="int16",
+                            blocksize=CHUNK_SIZE,
+                            device=mic_dev,
+                            callback=_cb,
+                        )
+                        stream.start()
+                        self._standby_wake_active = True
+                        break
+                    except Exception:
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                            stream = None
+                if stream is None:
+                    return
+                while not stop_ev.is_set() and not self._awake and not self._mic_stream_open and not self._offline_engine.active:
+                    time.sleep(0.1)
+            except Exception:
+                pass
+            finally:
+                self._standby_wake_active = False
+                if stream is not None:
+                    try:
+                        stream.stop()
+                        stream.close()
+                    except Exception:
+                        pass
+
+        t = threading.Thread(target=_worker, daemon=True, name="StandbyWakeMic")
+        t.start()
+        deadline = time.monotonic() + max(0.2, float(delay))
+        try:
+            while time.monotonic() < deadline:
+                if self._awake or self._offline_engine.active:
+                    break
+                await asyncio.sleep(0.2)
+        finally:
+            stop_ev.set()
+            await asyncio.to_thread(t.join, 1.5)
 
     # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
@@ -2543,9 +2635,14 @@ class PaiLive:
             # only a queue push, so the audio path is never slowed. When wake word
             # is off (default) or we're awake, this is a single boolean check.
             if self._wake_enabled and not self._awake:
-                det = self._wake_detector
-                if det is not None:
-                    det.feed(indata)
+                if not self.ui.muted:
+                    lvl = _pcm_level(indata)
+                    self.ui.set_audio_level(min(0.45, lvl * 0.65) if lvl > 0 else 0.0)
+                    det = self._wake_detector
+                    if det is not None:
+                        det.feed(indata)
+                else:
+                    self.ui.set_audio_level(0.0)
                 return
             with self._speaking_lock:
                 pai_speaking = self._is_speaking
@@ -3484,7 +3581,8 @@ class PaiLive:
                     await asyncio.sleep(0.3)
 
                 print("[PAI] Connecting...")
-                self.ui.set_state("THINKING")
+                if not self._offline_mode:
+                    self.ui.set_state("THINKING")
                 # Pick the rung to open the conversation on. A model resting
                 # off a quota limit is skipped; the name is published back to
                 # LIVE_MODEL so plugins follow whatever is actually in use.
@@ -3533,23 +3631,32 @@ class PaiLive:
                         # is the whole point, and it is invisible otherwise.
                         self.ui.write_log("SYS: Reconnected — conversation restored.")
 
-                    # Wake word: if enabled, come up ASLEEP (mic gated, silent) unless
-                    # reconnecting immediately on a verified wake-role transition.
+                    # Wake word: start AWAKE on initial unlocked launch (so P.A.I. never gets
+                    # stuck sleeping on boot), preserve awake/sleeping state across reconnects,
+                    # and keep wake-word listening armed for idle auto-sleep.
                     if self._pending_wake_greeting:
                         self._ensure_wake_detector()
                         _wake_prompt = self._pending_wake_greeting
                         self._pending_wake_greeting = None
+                        self._initial_boot_pending = False
                         self._awake = True
                         self._last_user_speech = time.monotonic()
-                        self.ui.set_state("LISTENING" if not self.ui.muted else "SLEEPING")
+                        self.ui.set_state("LISTENING" if not self.ui.muted else "MUTED")
                         self.ui.write_log("SYS: PAI online.")
                         self._dispatch_wake_greeting(_wake_prompt)
                     elif self._wake_enabled:
                         self._ensure_wake_detector()
-                        if _resumed_with and self._awake:
-                            # Keep an active conversation awake across context-preserving
-                            # reconnects (e.g. passive Creator voice verification).
-                            self.ui.set_state("LISTENING" if not self.ui.muted else "SLEEPING")
+                        if self._initial_boot_pending or self._awake:
+                            self._initial_boot_pending = False
+                            self._awake = True
+                            self._last_user_speech = time.monotonic()
+                            self.ui.set_state("MUTED" if self.ui.muted else "LISTENING")
+                            if not self._wake_banner_shown:
+                                self._wake_banner_shown = True
+                                self.ui.write_log(
+                                    "SYS: PAI online — listening. "
+                                    "Auto-sleeps after silence (wake: 'Hey PAI' / 'Hey Prosenjit')."
+                                )
                         else:
                             self._awake = False
                             self.ui.set_state("SLEEPING")
@@ -3560,8 +3667,9 @@ class PaiLive:
                                     "Creator: 'Hey PAI' | Normal: 'Hey Prosenjit'."
                                 )
                     else:
+                        self._initial_boot_pending = False
                         self._awake = True
-                        self.ui.set_state("LISTENING")
+                        self.ui.set_state("MUTED" if self.ui.muted else "LISTENING")
                         self.ui.write_log("SYS: PAI online.")
 
                     if self._dashboard:
@@ -3703,6 +3811,12 @@ class PaiLive:
                         ok_ol, ol_model = await asyncio.to_thread(self._offline_engine.start)
                         if ok_ol:
                             self._offline_mode = True
+                            if self._wake_enabled:
+                                self._ensure_wake_detector()
+                            if self._initial_boot_pending:
+                                self._initial_boot_pending = False
+                                self._awake = True
+                                self._last_user_speech = time.monotonic()
                             if not self._offline_announced:
                                 self._offline_announced = True
                                 self.ui.write_log(
@@ -3724,15 +3838,24 @@ class PaiLive:
                 if len(self._session_log) >= 3:
                     asyncio.create_task(self._save_session_summary())
 
-            self.set_speaking(False)
-            self.ui.set_state("SLEEPING")
+            if self._offline_mode and self._offline_engine.active:
+                self.ui.set_state(
+                    "SLEEPING" if (self._wake_enabled and not self._awake)
+                    else ("MUTED" if self.ui.muted else "LISTENING")
+                )
+            elif self._pending_wake_greeting:
+                self.ui.set_state("THINKING")
+            else:
+                self.set_speaking(False)
+                self.ui.set_state("SLEEPING")
 
             if self._dashboard:
-                await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
+                _dash_st = "active" if (self._awake and self._offline_mode and self._offline_engine.active) else "sleeping"
+                await self._dashboard.broadcast({"type": "status", "state": _dash_st})
 
             delay = getattr(self, "_conn_backoff", 3)
             print(f"[PAI] Reconnecting in {delay}s...")
-            await asyncio.sleep(delay)
+            await self._run_standby_wake_wait(delay)
 
 def main():
     ui = PaiUI("face.png")
