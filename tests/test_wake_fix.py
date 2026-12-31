@@ -242,6 +242,15 @@ class TestWakeWordRulesAndVoice(unittest.TestCase):
 
 
 class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
+    def setUp(self):
+        import main
+        self._orig_bio_worker = main.PaiLive._voice_bio_worker
+        main.PaiLive._voice_bio_worker = lambda _self: None
+
+    def tearDown(self):
+        import main
+        main.PaiLive._voice_bio_worker = self._orig_bio_worker
+
     def test_startup_connect_wakes_and_reconnects_preserve_state(self):
         import main
 
