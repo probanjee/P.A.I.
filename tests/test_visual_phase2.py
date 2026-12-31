@@ -87,6 +87,10 @@ class TestComfyUIRealGpuPipeline(unittest.TestCase):
                     except Exception:
                         pass
                     db.delete(a)
+        cls.worker.broker.purge_jobs_from_queues(cls.created_jobs)
+        for jid in cls.created_jobs:
+            cls.worker.broker.redis.delete(f"visual:job:{jid}")
+            cls.worker.broker.redis.delete(f"visual:cancel:{jid}")
 
     def _require_comfy_and_checkpoints(self):
         if not self.worker.ensure_comfyui_running(timeout_s=45.0):

@@ -109,6 +109,7 @@ class TestFuturisticRealGpuPipeline(unittest.TestCase):
                 ).all():
                     db.delete(reg)
 
+        cls.worker.broker.purge_jobs_from_queues(cls.created_jobs)
         for nid in cls.created_nodes:
             cls.worker.broker.redis.delete(f"visual:lock:gpu:{nid}")
             cls.worker.broker.redis.delete(f"visual:queue:node:{nid}")

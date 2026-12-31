@@ -258,6 +258,7 @@ class TestDistributedPostgresRedisIntegration(unittest.TestCase):
                 for r in regs:
                     db.delete(r)
 
+        cls.broker.purge_jobs_from_queues(cls.test_jobs)
         for nid in cls.test_nodes:
             cls.broker.redis.delete(f"visual:lock:gpu:{nid}")
             cls.broker.redis.delete(f"visual:queue:node:{nid}")

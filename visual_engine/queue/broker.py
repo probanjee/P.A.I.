@@ -222,6 +222,19 @@ class RedisVisualBroker:
         )
         return self.get_job(job_id)
 
+    def purge_jobs_from_queues(self, job_ids: list[str] | tuple[str, ...]) -> None:
+        """Remove specific job IDs from all Redis node and capability queues."""
+        ids = [str(j) for j in (job_ids or ()) if j]
+        if not ids:
+            return
+        for qkey in self.redis.keys("visual:queue:*"):
+            try:
+                if self.redis.type(qkey) == "list":
+                    for jid in ids:
+                        self.redis.lrem(qkey, 0, jid)
+            except Exception:
+                pass
+
     def claim_next_job(self, node_id: str, capabilities: list[str]) -> dict | None:
         """Atomically assign the next queued job matching this node's capabilities."""
         # Never assign a second GPU-heavy job to a node that already holds a lease.
@@ -232,7 +245,10 @@ class RedisVisualBroker:
             _cap_queue_key(cap) for cap in capabilities
         ]
 
+        lease_ttl = max(30, int(self.heartbeat_timeout_s * 2))
         job_id: str | None = None
+        payload: dict = {}
+
         for qkey in candidate_queues:
             while True:
                 popped = self.redis.lpop(qkey)
@@ -241,6 +257,67 @@ class RedisVisualBroker:
                 if self.is_cancel_requested(popped):
                     self._mark_cancelled_in_db(popped, reason="Cancelled before assignment.")
                     continue
+
+                # Acquire per-node exclusive GPU lease with TTL tied to heartbeat timeout.
+                acquired = self.redis.set(_gpu_lease_key(node_id), popped, nx=True, ex=lease_ttl)
+                if not acquired:
+                    # Push back onto the original queue cleanly if another thread raced for this node's lease.
+                    self.redis.lpush(qkey, popped)
+                    return None
+
+                now = _utcnow()
+                payload_raw = self.redis.hget(_job_hash_key(popped), "payload_json")
+                payload = json.loads(payload_raw) if payload_raw else {}
+
+                claimed_ok = False
+                with session_scope(self.database_url) as db:
+                    job = db.get(VisualJob, popped)
+                    if job is None or job.cancel_requested or job.status in (
+                        "cancelled",
+                        "completed",
+                        "failed",
+                        "running",
+                    ):
+                        if (
+                            job is not None
+                            and job.cancel_requested
+                            and job.status not in ("cancelled", "completed", "failed")
+                        ):
+                            job.status = "cancelled"
+                            job.stage = "cancelled"
+                            job.completed_at = now
+                            job.updated_at = now
+                    else:
+                        attempt_num = len(job.attempts) + 1
+                        job.status = "running"
+                        job.stage = "assigned"
+                        job.assigned_node_id = node_id
+                        if job.started_at is None:
+                            job.started_at = now
+                        job.updated_at = now
+
+                        attempt = VisualJobAttempt(
+                            job_id=popped,
+                            attempt_num=attempt_num,
+                            node_id=node_id,
+                            model_id="",
+                            profile_used=job.resource_profile,
+                            status="running",
+                            started_at=now,
+                        )
+                        db.add(attempt)
+
+                        node = db.get(VisualNode, node_id)
+                        if node is not None:
+                            node.active_job_id = popped
+                            node.last_heartbeat_at = now
+                        claimed_ok = True
+
+                if not claimed_ok:
+                    # Discard stale/orphan/terminal queue entries and continue claiming the next valid job.
+                    self.redis.delete(_gpu_lease_key(node_id))
+                    continue
+
                 job_id = popped
                 break
             if job_id:
@@ -248,48 +325,6 @@ class RedisVisualBroker:
 
         if not job_id:
             return None
-
-        # Acquire per-node exclusive GPU lease with TTL tied to heartbeat timeout.
-        lease_ttl = max(30, int(self.heartbeat_timeout_s * 2))
-        acquired = self.redis.set(_gpu_lease_key(node_id), job_id, nx=True, ex=lease_ttl)
-        if not acquired:
-            # Push back cleanly if another thread raced for this node's lease.
-            self.redis.lpush(_node_queue_key(node_id), job_id)
-            return None
-
-        now = _utcnow()
-        payload_raw = self.redis.hget(_job_hash_key(job_id), "payload_json")
-        payload = json.loads(payload_raw) if payload_raw else {}
-
-        with session_scope(self.database_url) as db:
-            job = db.get(VisualJob, job_id)
-            if job is None or job.cancel_requested or job.status == "cancelled":
-                self.redis.delete(_gpu_lease_key(node_id))
-                return None
-
-            attempt_num = len(job.attempts) + 1
-            job.status = "running"
-            job.stage = "assigned"
-            job.assigned_node_id = node_id
-            if job.started_at is None:
-                job.started_at = now
-            job.updated_at = now
-
-            attempt = VisualJobAttempt(
-                job_id=job_id,
-                attempt_num=attempt_num,
-                node_id=node_id,
-                model_id="",
-                profile_used=job.resource_profile,
-                status="running",
-                started_at=now,
-            )
-            db.add(attempt)
-
-            node = db.get(VisualNode, node_id)
-            if node is not None:
-                node.active_job_id = job_id
-                node.last_heartbeat_at = now
 
         self.redis.hset(
             _job_hash_key(job_id),
