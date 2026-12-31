@@ -723,12 +723,23 @@ class _SapiPhraseWorker:
             if proc.stdin:
                 proc.stdin.write("QUIT\n")
                 proc.stdin.flush()
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
         except Exception:
             pass
         try:
             proc.terminate()
+            proc.wait(timeout=1.0)
         except Exception:
-            pass
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
 
     def stop(self) -> None:
         with self._lock:
