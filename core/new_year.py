@@ -1,24 +1,39 @@
 """Holographic New Year countdown & multi-screen firework celebration for P.A.I.
 
-Self-contained module (PyQt6 + Python stdlib only) with:
-  * 200 ms local-time watcher firing countdown at 31 Dec 23:59:00 and
-    celebration at 1 Jan 00:00:00 (plus a 45 s late-start midnight window).
+Self-contained module (PyQt6 + Python stdlib, with optional numpy/sounddevice
+mixer enhancement when already installed in the host environment) featuring:
+  * Real-time SNTP clock calibration + 80 ms sub-second aligned watcher firing
+    countdown at 31 Dec 23:59:00 and celebration at 1 Jan 00:00:00 (plus 45 s
+    late-start midnight grace window).
   * Per-year JSON marker at ~/.pai/new_year_done.json so restarts never replay.
-  * Frameless translucent holographic countdown widget (top-centre primary screen).
-  * 60 FPS QPainter firework celebration across ALL connected screens.
+  * Frameless translucent holographic countdown widget (top-centre primary screen)
+    with crisp countdown sound cues starting at <= 10 seconds remaining.
+  * 60 FPS QPainter firework celebration across ALL connected screens with
+    realistic stereo firecracker/firework launch whistles, booms, crackles,
+    and P.A.I.'s voice delivering New Year greetings and wishes.
   * Standalone CLI test modes: ``--test`` and ``--celebrate``.
 """
 from __future__ import annotations
 
 import argparse
+import array
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import io
 import json
 import math
 from pathlib import Path
+import platform
 import random
+import socket
+import struct
+import subprocess
 import sys
+import threading
+import time
 from typing import Callable
+import wave
 
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
@@ -102,6 +117,644 @@ def _target_year_for_moment(now: datetime) -> int:
     return now.year + 1
 
 
+# ── Real-Time Network Clock Sync (SNTP over stdlib UDP) ──────────────────────
+_NTP_DELTA = 2208988800  # Seconds between 1900-01-01 and 1970-01-01
+_NTP_SERVERS = (
+    "time.google.com",
+    "pool.ntp.org",
+    "time.windows.com",
+    "time.nist.gov",
+)
+
+
+def _parse_ntp_response(packet: bytes, t1: float, t4: float) -> float | None:
+    """Compute clock offset ``real_utc - local_time`` from an NTP server packet."""
+    if len(packet) < 48:
+        return None
+    mode = packet[0] & 0x07
+    stratum = packet[1]
+    if mode not in (4, 5) or stratum == 0 or stratum > 15:
+        return None
+    rx_sec, rx_frac = struct.unpack("!II", packet[32:40])
+    tx_sec, tx_frac = struct.unpack("!II", packet[40:48])
+    if rx_sec == 0 or tx_sec == 0:
+        return None
+    t2 = (rx_sec - _NTP_DELTA) + (rx_frac / 4294967296.0)
+    t3 = (tx_sec - _NTP_DELTA) + (tx_frac / 4294967296.0)
+    offset = ((t2 - t1) + (t3 - t4)) * 0.5
+    if abs(offset) > 86400.0:
+        return None
+    return float(offset)
+
+
+def _query_ntp_offset(host: str, timeout: float = 1.2) -> float | None:
+    """Query a single SNTP server without external dependencies."""
+    req = b"\x1b" + (b"\x00" * 47)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            t1 = time.time()
+            sock.sendto(req, (host, 123))
+            pkt, _ = sock.recvfrom(512)
+            t4 = time.time()
+        return _parse_ntp_response(pkt, t1, t4)
+    except Exception:
+        return None
+
+
+class _RealtimeClock:
+    """Wall-clock provider calibrated asynchronously via SNTP when online."""
+
+    def __init__(self, auto_sync: bool = True):
+        self._lock = threading.Lock()
+        self._offset_s = 0.0
+        self._synced = False
+        self._source = "LOCAL"
+        self._syncing = False
+        self._last_sync_mono = 0.0
+        self._midnight_resync_done_year: int | None = None
+        if auto_sync:
+            self.sync_async()
+
+    @property
+    def synced(self) -> bool:
+        with self._lock:
+            return self._synced
+
+    @property
+    def offset_seconds(self) -> float:
+        with self._lock:
+            return self._offset_s
+
+    @property
+    def status_label(self) -> str:
+        with self._lock:
+            return f"NTP // {self._source}" if self._synced else "LIVE // LOCAL"
+
+    def now(self) -> datetime:
+        with self._lock:
+            off = self._offset_s
+        return datetime.now() + timedelta(seconds=off)
+
+    def maybe_refresh(self, now: datetime) -> None:
+        now_m = time.monotonic()
+        with self._lock:
+            if self._syncing:
+                return
+            age = now_m - self._last_sync_mono
+        need_pre_midnight = (
+            now.month == 12
+            and now.day == 31
+            and now.hour == 23
+            and now.minute == 58
+            and self._midnight_resync_done_year != now.year
+        )
+        if need_pre_midnight:
+            self._midnight_resync_done_year = now.year
+            self.sync_async()
+        elif age > 900.0:
+            self.sync_async()
+
+    def sync_async(self) -> None:
+        with self._lock:
+            if self._syncing:
+                return
+            self._syncing = True
+
+        def _worker() -> None:
+            found_off = None
+            found_host = ""
+            try:
+                for host in _NTP_SERVERS:
+                    off = _query_ntp_offset(host, timeout=1.1)
+                    if off is not None:
+                        found_off = off
+                        found_host = host.split(".")[0].upper()
+                        break
+            finally:
+                with self._lock:
+                    self._last_sync_mono = time.monotonic()
+                    self._syncing = False
+                    if found_off is not None:
+                        self._offset_s = found_off
+                        self._synced = True
+                        self._source = found_host or "NTP"
+
+        threading.Thread(target=_worker, daemon=True, name="PAINewYearNTP").start()
+
+
+# ── PAI Voice Config + Procedural Firecracker/Countdown Stereo Audio Mixer ───
+def _read_pai_voice_prefs() -> dict[str, str]:
+    """Read non-secret voice & device preferences from PAI config if available."""
+    prefs = {"voice_name": "Charon", "assistant_name": "PAI", "output_device": ""}
+    try:
+        cfg_file = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
+        if cfg_file.is_file():
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                prefs["voice_name"] = str(raw.get("voice_name") or "Charon")
+                prefs["assistant_name"] = str(raw.get("assistant_name") or "PAI")
+                prefs["output_device"] = str(raw.get("output_device") or "")
+    except Exception:
+        pass
+    return prefs
+
+
+def _resolve_pai_output_device() -> int | None:
+    try:
+        from memory.config_manager import get_output_device
+        from core import audio_devices
+        return audio_devices.resolve(get_output_device(), "output")
+    except Exception:
+        return None
+
+
+def _prefer_female_voice(voice_name: str) -> bool:
+    return voice_name.strip().lower() in {"kore", "aoede", "female", "zira"}
+
+
+def _pcm_to_wav_bytes(mono_i16_bytes: bytes, sr: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(mono_i16_bytes)
+    return buf.getvalue()
+
+
+def _synth_sapi_batch(phrases: list[str], *, voice_name: str = "Charon") -> dict[str, bytes]:
+    """Synthesize spoken greetings to 24 kHz mono int16 PCM in one Windows SAPI call."""
+    if platform.system() != "Windows" or not phrases:
+        return {}
+    prefer_female = _prefer_female_voice(voice_name)
+    encoded_list = [base64.b64encode(p.encode("utf-8")).decode("ascii") for p in phrases]
+    payload_json = json.dumps(encoded_list)
+    want_gender = "Female" if prefer_female else "Male"
+    ps = (
+        "$ErrorActionPreference='Stop';"
+        "Add-Type -AssemblyName System.Speech;"
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+        "$s.Rate = 1; $s.Volume = 100;"
+        f"$want = '{want_gender}';"
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Gender.ToString() -eq $want } | Select-Object -First 1;"
+        "if ($v) { try { $s.SelectVoice($v.VoiceInfo.Name) } catch {} };"
+        "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono);"
+        f"$items = ConvertFrom-Json '{payload_json.replace(chr(39), chr(39) * 2)}';"
+        "$out = @();"
+        "foreach ($b64 in $items) {"
+        "  $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64));"
+        "  $ms = New-Object System.IO.MemoryStream;"
+        "  $s.SetOutputToAudioStream($ms, $fmt);"
+        "  $s.Speak($txt);"
+        "  $s.SetOutputToNull();"
+        "  $out += [Convert]::ToBase64String($ms.ToArray());"
+        "  $ms.Dispose();"
+        "};"
+        "$s.Dispose();"
+        "ConvertTo-Json -InputObject $out -Compress"
+    )
+    try:
+        kwargs: dict = {"capture_output": True, "timeout": 18, "text": True}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            **kwargs,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return {}
+        arr = json.loads(res.stdout.strip())
+        if isinstance(arr, str):
+            arr = [arr]
+        out: dict[str, bytes] = {}
+        for phrase, pcm_b64 in zip(phrases, arr):
+            if pcm_b64:
+                out[phrase] = base64.b64decode(pcm_b64)
+        return out
+    except Exception:
+        return {}
+
+
+class _NewYearAudio:
+    """Real-time stereo audio engine for countdown pips, firecrackers, & PAI voice.
+
+    Uses ``sounddevice`` + ``numpy`` (already installed in PAI) for lag-free
+    multi-voice stereo mixing with automatic ducking beneath speech. Falls back
+    cleanly to Python stdlib ``winsound`` on Windows if audio packages are absent.
+    """
+
+    SR = 44100
+    MAX_VOICES = 20
+
+    def __init__(self, *, muted_fn: Callable[[], bool] | None = None, enabled: bool = True):
+        self._muted_fn = muted_fn or (lambda: False)
+        self._enabled = bool(enabled)
+        self._lock = threading.Lock()
+        self._voices: list[list] = []  # [np.ndarray(N,2), cursor, gain, is_voice]
+        self._stream = None
+        self._stop_ev = threading.Event()
+        self._duck_level = 1.0
+        self._duck_until_mono = 0.0
+        self._last_launch_mono = 0.0
+        self._last_boom_mono = 0.0
+        self._last_crackle_mono = 0.0
+        self._bank_built = False
+        self._pips: dict[int, object] = {}
+        self._launches: list[object] = []
+        self._booms: list[object] = []
+        self._crackles: list[object] = []
+        self._strings: list[object] = []
+        self._rng = random.Random(2027)
+        self._voice_cache: dict[str, object] = {}
+        self._warm_done = threading.Event()
+        self._warm_done.set()
+
+        try:
+            import numpy as _np
+            import sounddevice as _sd
+            self._np = _np
+            self._sd = _sd
+        except Exception:
+            self._np = None
+            self._sd = None
+
+    def _is_muted(self) -> bool:
+        try:
+            return (not self._enabled) or bool(self._muted_fn())
+        except Exception:
+            return True
+
+    def _ensure_bank(self) -> None:
+        if self._bank_built or self._np is None:
+            return
+        with self._lock:
+            if self._bank_built:
+                return
+            np = self._np
+            sr = self.SR
+            n_rng = np.random.default_rng(20270101)
+
+            def _ma(x: "np.ndarray", k: int) -> "np.ndarray":
+                if k <= 1 or len(x) < k:
+                    return x
+                ker = np.ones(k, dtype=np.float32) / float(k)
+                return np.convolve(x, ker, mode="same").astype(np.float32)
+
+            # 1. Countdown ticks (10..1): holographic harmonic pip; 3..1 rise cleanly
+            final_freqs = {3: 987.77, 2: 1174.66, 1: 1318.51}
+            for s in range(1, 11):
+                dur = 0.21 if s <= 3 else 0.14
+                t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+                f0 = final_freqs.get(s, 783.99)
+                atk = 1.0 - np.exp(-t * 950.0)
+                env = atk * np.exp(-t * (16.5 if s <= 3 else 25.0))
+                tick_env = atk * np.exp(-t * 240.0)
+                mono = env * (
+                    0.55 * np.sin(2.0 * np.pi * f0 * t)
+                    + 0.24 * np.sin(2.0 * np.pi * (f0 * 2.0) * t)
+                    + (0.15 * np.sin(2.0 * np.pi * (f0 * 1.5) * t) if s <= 3 else 0.0)
+                ) + 0.18 * tick_env * np.sin(2.0 * np.pi * 2400.0 * t)
+                self._pips[s] = (mono * (0.48 if s <= 3 else 0.36)).astype(np.float32)
+
+            # 2. Rocket launch whistles & airy whooshes (4 variants)
+            for idx in range(4):
+                dur = 0.44 + 0.06 * idx
+                t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+                u = t / dur
+                env = (np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 0.85) * np.exp(-t * 2.3)
+                raw_n = n_rng.normal(0.0, 1.0, len(t)).astype(np.float32)
+                band = _ma(raw_n, 4) - _ma(raw_n, 28)
+                sig = 0.22 * band * env
+                if idx % 2 == 0:
+                    f_start = 1350.0 + idx * 140.0
+                    f_curve = f_start + 1350.0 * (u ** 0.7) - 950.0 * (u ** 2.2)
+                    f_curve += 42.0 * np.sin(2.0 * np.pi * 17.0 * t)
+                    ph = 2.0 * np.pi * np.cumsum(f_curve) / sr
+                    w_env = (1.0 - np.exp(-t * 45.0)) * np.exp(-np.maximum(0.0, u - 0.18) * 3.4)
+                    air_mod = np.clip(0.76 + 0.24 * _ma(n_rng.normal(0.0, 1.0, len(t)).astype(np.float32), 64), 0.3, 1.2)
+                    sig = sig + 0.13 * np.sin(ph) * w_env * air_mod
+                self._launches.append((sig * 0.68).astype(np.float32))
+
+            # 3. Aerial shell booms (5 realistic concussive thumps + gunpowder crack + rumble)
+            for idx in range(5):
+                heavy = (idx % 2 == 0)
+                dur = 1.05 if heavy else 0.80
+                t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+                f_sub = (34.0 if heavy else 44.0) + (115.0 if heavy else 130.0) * np.exp(-t * 28.0)
+                ph_sub = 2.0 * np.pi * np.cumsum(f_sub) / sr
+                env_sub = (1.0 - np.exp(-t * 360.0)) * np.exp(-t * (4.6 if heavy else 6.4))
+                sub = np.tanh(1.8 * np.sin(ph_sub) * env_sub)
+
+                n_crack = n_rng.normal(0.0, 1.0, len(t)).astype(np.float32)
+                crack = (_ma(n_crack, 2) - _ma(n_crack, 14)) * np.exp(-t * 48.0)
+                echo_shift = int(sr * (0.022 + 0.008 * idx))
+                echo = np.zeros_like(crack)
+                if echo_shift < len(t):
+                    echo[echo_shift:] = _ma(n_crack[:-echo_shift], 6) * np.exp(-t[:-echo_shift] * 16.0) * 0.42
+                rumble = _ma(n_rng.normal(0.0, 1.0, len(t)).astype(np.float32), 75) * np.exp(-t * 2.8) * 1.15
+                sig = 0.56 * sub + 0.48 * crack + 0.34 * echo + 0.32 * rumble
+                peak = float(np.max(np.abs(sig))) or 1.0
+                self._booms.append((sig / peak * 0.86).astype(np.float32))
+
+            # 4. Crisp sparkling crackles (5 stereo banks for chrysanthemum / willow bursts)
+            for idx in range(5):
+                dur = 0.85 + 0.12 * idx
+                n_samp = int(sr * dur)
+                buf_lr = np.zeros((n_samp, 2), dtype=np.float32)
+                t_local = np.arange(int(sr * 0.026), dtype=np.float32) / sr
+                pop_count = 20 + idx * 4
+                for p_i in range(pop_count):
+                    pos = int(sr * (0.12 + (dur - 0.18) * (p_i / float(pop_count)) + n_rng.uniform(-0.02, 0.03)))
+                    if pos < 0 or pos + len(t_local) >= n_samp:
+                        continue
+                    rate = n_rng.uniform(110.0, 260.0)
+                    freq = n_rng.uniform(1500.0, 4400.0)
+                    amp = n_rng.uniform(0.32, 0.85) * (1.0 - 0.35 * (p_i / float(pop_count)))
+                    snap_n = n_rng.normal(0.0, 1.0, len(t_local)).astype(np.float32)
+                    snap = ((1.0 - np.exp(-t_local * 2600.0)) * np.exp(-t_local * rate)) * (
+                        0.72 * snap_n + 0.28 * np.sin(2.0 * np.pi * freq * t_local)
+                    )
+                    w_l = n_rng.uniform(0.35, 1.0)
+                    w_r = 1.35 - w_l
+                    buf_lr[pos : pos + len(t_local), 0] += snap * amp * w_l
+                    buf_lr[pos : pos + len(t_local), 1] += snap * amp * w_r
+                self._crackles.append(np.tanh(buf_lr * 0.88).astype(np.float32))
+
+            # 5. Rapid firecracker strings (sharp festive dry snaps for opening/finale!)
+            for idx in range(3):
+                dur = 0.62 + 0.12 * idx
+                n_samp = int(sr * dur)
+                buf_lr = np.zeros((n_samp, 2), dtype=np.float32)
+                t_snap = np.arange(int(sr * 0.030), dtype=np.float32) / sr
+                cursor = int(sr * 0.01)
+                while cursor + len(t_snap) < n_samp:
+                    snap_n = n_rng.normal(0.0, 1.0, len(t_snap)).astype(np.float32)
+                    f_pop = n_rng.uniform(1100.0, 3200.0)
+                    env_s = (1.0 - np.exp(-t_snap * 3200.0)) * np.exp(-t_snap * n_rng.uniform(95.0, 185.0))
+                    snap = env_s * (0.76 * snap_n + 0.34 * np.sin(2.0 * np.pi * f_pop * t_snap))
+                    amp = n_rng.uniform(0.55, 1.0)
+                    w_l = n_rng.uniform(0.30, 1.0)
+                    w_r = 1.30 - w_l
+                    buf_lr[cursor : cursor + len(t_snap), 0] += snap * amp * w_l
+                    buf_lr[cursor : cursor + len(t_snap), 1] += snap * amp * w_r
+                    cursor += int(sr * n_rng.uniform(0.026, 0.068))
+                self._strings.append(np.tanh(buf_lr * 0.92).astype(np.float32))
+
+            self._bank_built = True
+
+    def _ensure_stream(self) -> bool:
+        if self._sd is None or self._np is None or self._is_muted():
+            return False
+        with self._lock:
+            if self._stream is not None:
+                return True
+        self._ensure_bank()
+        np = self._np
+        sd = self._sd
+
+        def _mixer_cb(outdata, frames, time_info, status):
+            if self._stop_ev.is_set() or self._is_muted():
+                outdata.fill(0.0)
+                return
+            mix_sfx = np.zeros((frames, 2), dtype=np.float32)
+            mix_v = np.zeros((frames, 2), dtype=np.float32)
+            voice_active = False
+            with self._lock:
+                next_voices: list[list] = []
+                for item in self._voices:
+                    arr, cur, gain, is_v = item
+                    rem = len(arr) - cur
+                    if rem <= 0:
+                        continue
+                    n = min(frames, rem)
+                    chunk = arr[cur : cur + n] * gain
+                    if is_v:
+                        mix_v[:n] += chunk
+                        voice_active = True
+                    else:
+                        mix_sfx[:n] += chunk
+                    if cur + n < len(arr):
+                        item[1] = cur + n
+                        next_voices.append(item)
+                self._voices = next_voices
+
+            duck_target = 0.36 if (voice_active or time.monotonic() < self._duck_until_mono) else 1.0
+            step = 0.14 if duck_target < self._duck_level else 0.04
+            self._duck_level += (duck_target - self._duck_level) * step
+            combined = mix_sfx * self._duck_level + mix_v
+            outdata[:] = np.tanh(combined * 0.95).astype(np.float32)
+
+        self._stop_ev.clear()
+        dev = _resolve_pai_output_device()
+        for try_dev in ([dev, None] if dev is not None else [None]):
+            try:
+                st = sd.OutputStream(
+                    samplerate=self.SR,
+                    channels=2,
+                    dtype="float32",
+                    blocksize=1024,
+                    device=try_dev,
+                    callback=_mixer_cb,
+                )
+                st.start()
+                with self._lock:
+                    self._stream = st
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _push_stereo(self, mono_or_lr, *, pan: float = 0.0, gain: float = 1.0, is_voice: bool = False) -> None:
+        if self._is_muted() or self._np is None or not self._ensure_stream():
+            return
+        np = self._np
+        arr = mono_or_lr
+        if arr.ndim == 1:
+            p = max(-0.85, min(0.85, float(pan)))
+            g_l = math.sqrt(0.5 * (1.0 - p))
+            g_r = math.sqrt(0.5 * (1.0 + p))
+            arr = np.stack([arr * g_l, arr * g_r], axis=1).astype(np.float32)
+        with self._lock:
+            if not is_voice and len(self._voices) >= self.MAX_VOICES:
+                return
+            self._voices.append([arr, 0, float(gain), bool(is_voice)])
+
+    def _winsound_fallback_tone(self, freq: float, dur_s: float, vol: float = 0.25) -> None:
+        if platform.system() != "Windows" or self._is_muted():
+            return
+        try:
+            import winsound
+            sr = 22050
+            n = max(1, int(sr * dur_s))
+            pcm = array.array("h")
+            for i in range(n):
+                t = i / float(sr)
+                env = min(1.0, t / 0.005) * math.exp(-t * 18.0)
+                val = int(max(-32767, min(32767, math.sin(math.tau * freq * t) * env * vol * 32767)))
+                pcm.append(val)
+            wav_bytes = _pcm_to_wav_bytes(pcm.tobytes(), sr=sr)
+            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_ASYNC)
+        except Exception:
+            pass
+
+    def play_countdown_tick(self, sec_left: int) -> None:
+        """Play crisp holographic countdown pip for ``sec_left`` in ``1..10``."""
+        if self._is_muted():
+            return
+        sec = max(1, min(10, int(sec_left)))
+        if self._np is not None and self._sd is not None:
+            self._ensure_bank()
+            buf = self._pips.get(sec)
+            if buf is not None:
+                self._push_stereo(buf, pan=0.0, gain=0.82)
+                return
+        self._winsound_fallback_tone(988.0 if sec <= 3 else 784.0, 0.16)
+
+    def play_launch(self, pan: float = 0.0) -> None:
+        """Play a firework launch whoosh/whistle panned at ``pan`` in ``[-1, 1]``."""
+        if self._is_muted() or self._np is None or self._sd is None:
+            return
+        now_m = time.monotonic()
+        if (now_m - self._last_launch_mono) < 0.065:
+            return
+        self._last_launch_mono = now_m
+        self._ensure_bank()
+        if self._launches:
+            self._push_stereo(self._rng.choice(self._launches), pan=pan, gain=0.38)
+
+    def play_burst(self, pan: float = 0.0, *, finale: bool = False) -> None:
+        """Play multi-layered aerial firework boom + firecracker crackle bursts."""
+        if self._is_muted():
+            return
+        now_m = time.monotonic()
+        if self._np is not None and self._sd is not None:
+            self._ensure_bank()
+            if (now_m - self._last_boom_mono) >= (0.055 if finale else 0.085) and self._booms:
+                self._last_boom_mono = now_m
+                self._push_stereo(self._rng.choice(self._booms), pan=pan, gain=0.72 if finale else 0.64)
+            if (now_m - self._last_crackle_mono) >= (0.050 if finale else 0.095):
+                self._last_crackle_mono = now_m
+                if self._crackles and (finale or self._rng.random() < 0.72):
+                    self._push_stereo(self._rng.choice(self._crackles), pan=pan * 0.7, gain=0.52)
+                if self._strings and ((finale and self._rng.random() < 0.65) or self._rng.random() < 0.25):
+                    self._push_stereo(self._rng.choice(self._strings), pan=pan * 0.85, gain=0.46)
+            return
+        if (now_m - self._last_boom_mono) >= 0.22:
+            self._last_boom_mono = now_m
+            self._winsound_fallback_tone(82.0, 0.22, vol=0.35)
+
+    def prewarm_voice(self, phrases: list[str]) -> None:
+        """Pre-synthesize SAPI greeting PCM cleanly in a background thread."""
+        clean = [str(p).strip() for p in phrases if str(p).strip()]
+        if not clean or self._is_muted():
+            return
+        with self._lock:
+            missing = [p for p in clean if p not in self._voice_cache]
+            if not missing or not self._warm_done.is_set():
+                return
+            self._warm_done.clear()
+        prefs = _read_pai_voice_prefs()
+
+        def _worker() -> None:
+            try:
+                raw_map = _synth_sapi_batch(missing, voice_name=prefs.get("voice_name", "Charon"))
+                for phrase, pcm_bytes in raw_map.items():
+                    self._cache_pcm_phrase(phrase, pcm_bytes)
+            finally:
+                self._warm_done.set()
+
+        threading.Thread(target=_worker, daemon=True, name="PAINewYearVoiceWarm").start()
+
+    def _cache_pcm_phrase(self, phrase: str, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        if self._np is not None:
+            np = self._np
+            mono_24 = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
+            if mono_24.size == 0:
+                return
+            target_len = max(1, int(round(mono_24.size * (self.SR / 24000.0))))
+            xs = np.linspace(0.0, float(mono_24.size - 1), target_len, dtype=np.float32)
+            up = np.interp(xs, np.arange(mono_24.size, dtype=np.float32), mono_24).astype(np.float32)
+            lr = np.stack([up, up], axis=1).astype(np.float32)
+            with self._lock:
+                self._voice_cache[phrase] = lr
+        else:
+            with self._lock:
+                self._voice_cache[phrase] = _pcm_to_wav_bytes(pcm_bytes, sr=24000)
+
+    def pulse_voice_duck(self, seconds: float = 4.2) -> None:
+        self._duck_until_mono = max(self._duck_until_mono, time.monotonic() + float(seconds))
+
+    def _play_cached_item(self, item) -> None:
+        if item is None or self._is_muted():
+            return
+        if self._np is not None and self._sd is not None:
+            self._push_stereo(item, pan=0.0, gain=0.95, is_voice=True)
+        elif isinstance(item, bytes) and platform.system() == "Windows":
+            try:
+                import winsound
+                winsound.PlaySound(item, winsound.SND_MEMORY | winsound.SND_ASYNC)
+            except Exception:
+                pass
+
+    def play_cached_or_synth_voice(self, text: str) -> None:
+        """Speak *text* using pre-cached PAI SAPI voice or synth inline in a worker."""
+        msg = (text or "").strip()
+        if not msg or self._is_muted():
+            return
+        with self._lock:
+            cached = self._voice_cache.get(msg)
+        if cached is not None:
+            self._play_cached_item(cached)
+            return
+
+        prefs = _read_pai_voice_prefs()
+
+        def _worker() -> None:
+            self._warm_done.wait(timeout=3.0)
+            if self._stop_ev.is_set() or self._is_muted():
+                return
+            with self._lock:
+                item = self._voice_cache.get(msg)
+            if item is None:
+                raw_map = _synth_sapi_batch([msg], voice_name=prefs.get("voice_name", "Charon"))
+                pcm_bytes = raw_map.get(msg)
+                if not pcm_bytes or self._stop_ev.is_set() or self._is_muted():
+                    return
+                self._cache_pcm_phrase(msg, pcm_bytes)
+                with self._lock:
+                    item = self._voice_cache.get(msg)
+            self._play_cached_item(item)
+
+        threading.Thread(target=_worker, daemon=True, name="PAINewYearVoiceSpeak").start()
+
+    def stop_all(self) -> None:
+        """Immediately silence all active sound effects and voice tracks."""
+        self._stop_ev.set()
+        self._duck_until_mono = 0.0
+        with self._lock:
+            self._voices.clear()
+            st = self._stream
+            self._stream = None
+        if st is not None:
+            try:
+                st.stop()
+            except Exception:
+                pass
+            try:
+                st.close()
+            except Exception:
+                pass
+        if platform.system() == "Windows":
+            try:
+                import winsound
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
+
+
 # ── Countdown Widget ──────────────────────────────────────────────────────────
 class CountdownWidget(QWidget):
     """Frameless top-centre holographic New Year countdown panel (~30 FPS)."""
@@ -109,12 +762,13 @@ class CountdownWidget(QWidget):
     WIDTH = 340
     HEIGHT = 150
 
-    def __init__(self, target_year: int, total_seconds: int = COUNTDOWN_START_SECONDS):
+    def __init__(self, target_year: int, total_seconds: int = COUNTDOWN_START_SECONDS, sync_label: str = ""):
         super().__init__(None)
         self._target_year = int(target_year)
         self._total_seconds = max(1, int(total_seconds))
         self._remaining = float(self._total_seconds)
         self._now = datetime.now()
+        self._sync_label = sync_label
         self._phase = 0.0
         self._last_tick = 0.0
 
@@ -144,9 +798,11 @@ class CountdownWidget(QWidget):
         y = geo.y() + 18
         self.move(x, y)
 
-    def update_clock(self, remaining_seconds: float, now_dt: datetime) -> None:
+    def update_clock(self, remaining_seconds: float, now_dt: datetime, sync_label: str = "") -> None:
         self._remaining = max(0.0, float(remaining_seconds))
         self._now = now_dt
+        if sync_label:
+            self._sync_label = sync_label
 
     def _on_anim(self) -> None:
         self._phase = (self._phase + 0.06) % (math.tau * 100.0)
@@ -268,6 +924,11 @@ class CountdownWidget(QWidget):
         p.setFont(f_brand)
         p.setPen(QColor(0, 229, 255, 235))
         p.drawText(QRectF(rx, 114, rw, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "P.A.I.")
+        if self._sync_label:
+            f_sync = QFont("Consolas", 8)
+            p.setFont(f_sync)
+            p.setPen(QColor(135, 225, 190, 195))
+            p.drawText(QRectF(rx, 114, rw, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._sync_label)
         p.end()
 
 
@@ -325,12 +986,21 @@ class _Star:
 class _FireworkSim:
     """Self-contained 60 FPS rocket + spark + shockwave + starfield simulation."""
 
-    def __init__(self, width: int, height: int, duration_s: float):
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        duration_s: float,
+        on_launch: Callable[[float], None] | None = None,
+        on_burst: Callable[[float, bool], None] | None = None,
+    ):
         self._rng = random.Random()
         self.w = max(320, int(width))
         self.h = max(240, int(height))
         self.duration_s = max(5.0, float(duration_s))
         self.elapsed = 0.0
+        self._on_launch = on_launch
+        self._on_burst = on_burst
         self._next_launch = 0.05
         self.rockets: list[_Rocket] = []
         self.sparks: list[_Spark] = []
@@ -349,6 +1019,9 @@ class _FireworkSim:
     def resize(self, width: int, height: int) -> None:
         self.w = max(320, int(width))
         self.h = max(240, int(height))
+
+    def _pan_for_x(self, x: float) -> float:
+        return max(-0.85, min(0.85, ((float(x) / float(max(1, self.w))) - 0.5) * 1.5))
 
     def _spawn_rocket(self) -> None:
         x = self.w * (0.10 + 0.80 * self._rng.random())
@@ -370,9 +1043,14 @@ class _FireworkSim:
                 spark_count=spark_count,
             )
         )
+        if self._on_launch is not None:
+            self._on_launch(self._pan_for_x(x))
 
     def _explode(self, r: _Rocket) -> None:
         c_main, c_mid, c_core = r.palette
+        if self._on_burst is not None:
+            finale = self.elapsed >= (self.duration_s - 3.2)
+            self._on_burst(self._pan_for_x(r.x), finale)
         self.shockwaves.append(
             _Shockwave(
                 x=r.x,
@@ -485,6 +1163,9 @@ class CelebrationOverlay(QWidget):
         target_year: int,
         duration_s: float = CELEBRATION_SECONDS,
         on_dismiss: Callable[[], None] | None = None,
+        on_launch: Callable[[float], None] | None = None,
+        on_burst: Callable[[float, bool], None] | None = None,
+        start_mono: float | None = None,
     ):
         super().__init__(None)
         self._screen = screen
@@ -493,7 +1174,14 @@ class CelebrationOverlay(QWidget):
         self._on_dismiss = on_dismiss or (lambda: None)
 
         geo = screen.geometry()
-        self._sim = _FireworkSim(geo.width(), geo.height(), duration_s=self._duration_s)
+        self._sim = _FireworkSim(
+            geo.width(),
+            geo.height(),
+            duration_s=self._duration_s,
+            on_launch=on_launch,
+            on_burst=on_burst,
+        )
+        self._start_mono = start_mono
         self._last_t = None
         self._ring_phase = 0.0
 
@@ -531,14 +1219,17 @@ class CelebrationOverlay(QWidget):
         self._frame_timer.start()
 
     def _on_frame(self) -> None:
-        import time as _t
-        now = _t.monotonic()
+        now = time.monotonic()
+        if self._start_mono is None:
+            self._start_mono = now
         dt = 0.016 if self._last_t is None else max(0.004, min(0.05, now - self._last_t))
         self._last_t = now
         self._ring_phase += dt
         self._sim.step(dt)
+        real_elapsed = max(self._sim.elapsed, now - self._start_mono)
+        self._sim.elapsed = real_elapsed
         self.update()
-        if self._sim.elapsed >= self._duration_s:
+        if real_elapsed >= self._duration_s:
             self._on_dismiss()
 
     def keyPressEvent(self, event) -> None:
@@ -740,7 +1431,7 @@ class CelebrationOverlay(QWidget):
 
 # ── Local Time Watcher & Lifecycle Controller ─────────────────────────────────
 class NewYearWatcher(QObject):
-    """QObject checking local clock every 200 ms to run countdown & New Year show."""
+    """QObject checking real-time calibrated clock every 80 ms for New Year events."""
 
     def __init__(
         self,
@@ -752,25 +1443,94 @@ class NewYearWatcher(QObject):
         on_all_finished: Callable[[], None] | None = None,
         countdown_seconds: int = COUNTDOWN_START_SECONDS,
         celebration_seconds: int = CELEBRATION_SECONDS,
+        speak_fn: Callable[[str], bool | None] | None = None,
+        is_muted_fn: Callable[[], bool] | None = None,
+        enable_audio: bool = True,
+        enable_ntp: bool | None = None,
     ):
         super().__init__(app)
         self._app = app
         self._marker_path = marker_path or _MARKER_PATH
-        self._now_fn = now_fn or datetime.now
+        use_ntp = (now_fn is None) if enable_ntp is None else bool(enable_ntp)
+        self._clock = _RealtimeClock(auto_sync=use_ntp)
+        self._now_fn = now_fn or self._clock.now
         self._persist_marker = bool(persist_marker)
         self._on_all_finished = on_all_finished
         self._countdown_seconds = max(1, int(countdown_seconds))
         self._celebration_seconds = max(5, int(celebration_seconds))
+        self._speak_fn = speak_fn
+        self._ext_muted_fn = is_muted_fn
 
+        self._audio = _NewYearAudio(muted_fn=self._is_muted, enabled=enable_audio)
         self._countdown_win: CountdownWidget | None = None
         self._overlays: list[CelebrationOverlay] = []
         self._celebration_active = False
         self._celebrated_year_in_proc: int | None = None
+        self._last_countdown_beep_sec: int | None = None
+        self._prewarmed_year: int | None = None
+        self._celebration_start_mono: float = 0.0
+        self._celebration_target_year: int = 0
+        self._spoken_milestones: set[int] = set()
 
         self._timer = QTimer(self)
-        self._timer.setInterval(200)
+        self._timer.setInterval(80)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def attach_voice_hooks(
+        self,
+        *,
+        speak_fn: Callable[[str], bool | None] | None = None,
+        is_muted_fn: Callable[[], bool] | None = None,
+    ) -> None:
+        """Attach PAI live speech / mute callbacks once PaiLive initializes."""
+        if speak_fn is not None:
+            self._speak_fn = speak_fn
+        if is_muted_fn is not None:
+            self._ext_muted_fn = is_muted_fn
+
+    def _is_muted(self) -> bool:
+        if self._ext_muted_fn is not None:
+            try:
+                if self._ext_muted_fn():
+                    return True
+            except Exception:
+                pass
+        try:
+            for w in QApplication.topLevelWidgets():
+                if hasattr(w, "_muted") and bool(getattr(w, "_muted", False)):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _greeting_phrases(self, target_year: int) -> list[str]:
+        opening = (
+            f"Happy New Year {target_year}! {_format_wish(WISHES[0])}"
+            if WISHES
+            else f"Happy New Year {target_year}, {OWNER_NAME}!"
+        )
+        phrases = [opening]
+        if len(WISHES) > 2:
+            phrases.append(_format_wish(WISHES[2]))
+        if len(WISHES) > 4:
+            phrases.append(_format_wish(WISHES[4]))
+        return phrases
+
+    def _speak_greeting(self, text: str) -> None:
+        if self._is_muted():
+            return
+        handled = False
+        if self._speak_fn is not None:
+            try:
+                res = self._speak_fn(text)
+                handled = True if res is None else bool(res)
+            except Exception:
+                handled = False
+        if handled:
+            self._audio.pulse_voice_duck(4.4)
+        else:
+            self._audio.play_cached_or_synth_voice(text)
 
     @property
     def celebration_active(self) -> bool:
@@ -784,8 +1544,10 @@ class NewYearWatcher(QObject):
         self._timer.stop()
         self._close_countdown()
         self.dismiss_celebration()
+        self._audio.stop_all()
 
     def _close_countdown(self) -> None:
+        self._last_countdown_beep_sec = None
         win = self._countdown_win
         self._countdown_win = None
         if win is not None:
@@ -796,22 +1558,37 @@ class NewYearWatcher(QObject):
                 pass
 
     def _show_or_update_countdown(self, target_year: int, remaining: float, now: datetime) -> None:
+        sync_lbl = self._clock.status_label
         if self._countdown_win is None:
             self._countdown_win = CountdownWidget(
                 target_year=target_year,
                 total_seconds=self._countdown_seconds,
+                sync_label=sync_lbl,
             )
             self._countdown_win.show()
-        self._countdown_win.update_clock(remaining, now)
+        self._countdown_win.update_clock(remaining, now, sync_label=sync_lbl)
+
+        secs_left = max(0, int(math.ceil(remaining)))
+        if 1 <= secs_left <= 10:
+            if self._last_countdown_beep_sec is None or secs_left < self._last_countdown_beep_sec:
+                self._last_countdown_beep_sec = secs_left
+                self._audio.play_countdown_tick(secs_left)
+            if self._prewarmed_year != target_year:
+                self._prewarmed_year = target_year
+                self._audio.prewarm_voice(self._greeting_phrases(target_year))
 
     def launch_celebration(self, target_year: int, *, record_marker: bool = True) -> None:
         if self._celebration_active:
             return
         self._close_countdown()
         self._celebration_active = True
+        self._celebration_start_mono = time.monotonic()
+        self._celebration_target_year = int(target_year)
+        self._spoken_milestones.clear()
         self._celebrated_year_in_proc = int(target_year)
         if record_marker and self._persist_marker:
             _write_done_year(int(target_year), self._marker_path)
+        self._audio.prewarm_voice(self._greeting_phrases(int(target_year)))
 
         screens = list(QApplication.screens() or [])
         if not screens:
@@ -820,12 +1597,16 @@ class NewYearWatcher(QObject):
                 screens = [pri]
 
         overlays: list[CelebrationOverlay] = []
-        for scr in screens:
+        for idx, scr in enumerate(screens):
+            is_primary_audio = (idx == 0)
             ov = CelebrationOverlay(
                 scr,
                 target_year=target_year,
                 duration_s=float(self._celebration_seconds),
                 on_dismiss=self.dismiss_celebration,
+                on_launch=self._audio.play_launch if is_primary_audio else None,
+                on_burst=(lambda pan, fin: self._audio.play_burst(pan, finale=fin)) if is_primary_audio else None,
+                start_mono=self._celebration_start_mono,
             )
             overlays.append(ov)
         self._overlays = overlays
@@ -837,6 +1618,8 @@ class NewYearWatcher(QObject):
         self._overlays = []
         was_active = self._celebration_active
         self._celebration_active = False
+        self._spoken_milestones.clear()
+        self._audio.stop_all()
         for ov in overlays:
             try:
                 ov.close()
@@ -846,8 +1629,29 @@ class NewYearWatcher(QObject):
         if was_active and self._on_all_finished is not None:
             self._on_all_finished()
 
+    def _drive_celebration_voice(self) -> None:
+        if not self._celebration_active:
+            return
+        el = time.monotonic() - self._celebration_start_mono
+        phrases = self._greeting_phrases(self._celebration_target_year)
+        schedule: list[tuple[int, float]] = [(0, 0.25)]
+        if len(phrases) > 1 and self._celebration_seconds >= 18:
+            schedule.append((1, 11.5))
+        if len(phrases) > 2 and self._celebration_seconds >= 26:
+            schedule.append((2, 21.0))
+        for idx, at_s in schedule:
+            if idx not in self._spoken_milestones and el >= at_s:
+                self._spoken_milestones.add(idx)
+                self._speak_greeting(phrases[idx])
+                break
+
     def _tick(self) -> None:
+        if self._celebration_active:
+            self._drive_celebration_voice()
+            return
+
         now = self._now_fn()
+        self._clock.maybe_refresh(now)
 
         # 1. Final countdown on 31 December (default: 23:59:00 -> 00:00:00)
         if now.month == 12 and now.day == 31:
@@ -895,22 +1699,26 @@ def _run_cli(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
 
     if args.celebrate:
-        target_year = _target_year_for_moment(datetime.now())
+        rt_clock = _RealtimeClock(auto_sync=True)
+        target_year = _target_year_for_moment(rt_clock.now())
         watcher = NewYearWatcher(
             app,
             persist_marker=False,
             on_all_finished=app.quit,
+            enable_ntp=True,
         )
+        watcher._clock = rt_clock
         watcher.launch_celebration(target_year, record_marker=False)
         return app.exec()
 
-    # --test: simulate the final 10 seconds leading into New Year midnight
-    real_start = datetime.now()
-    test_target_year = _target_year_for_moment(real_start)
-    sim_start_midnight = datetime(test_target_year, 1, 1, 0, 0, 0) - timedelta(seconds=10)
+    # --test: simulate the final 10 seconds leading into New Year midnight using real-time sync
+    rt_clock = _RealtimeClock(auto_sync=True)
+    test_target_year = _target_year_for_moment(rt_clock.now())
+    t0_mono = time.monotonic()
+    sim_start_midnight = datetime(test_target_year, 1, 1, 0, 0, 0) - timedelta(seconds=10.0)
 
     def _sim_now() -> datetime:
-        return sim_start_midnight + (datetime.now() - real_start)
+        return sim_start_midnight + timedelta(seconds=(time.monotonic() - t0_mono))
 
     watcher = NewYearWatcher(
         app,
@@ -919,7 +1727,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
         on_all_finished=app.quit,
         countdown_seconds=10,
         celebration_seconds=CELEBRATION_SECONDS,
+        enable_ntp=True,
     )
+    watcher._clock = rt_clock
     watcher._tick()
     return app.exec()
 

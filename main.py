@@ -733,6 +733,11 @@ class PaiLive:
         self.ui.get_plugins = self._plugin_registry.list_for_ui
         self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
+        if getattr(self.ui, "_new_year", None) is not None:
+            self.ui._new_year.attach_voice_hooks(
+                speak_fn=self._new_year_speak,
+                is_muted_fn=lambda: bool(self.ui.muted),
+            )
 
         # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
@@ -1301,6 +1306,44 @@ class PaiLive:
             asyncio.run_coroutine_threadsafe(_say(), loop)
         except Exception as e:
             print(f"[PluginSay] {e}")
+
+    def _new_year_speak(self, text: str) -> bool:
+        """Speak New Year greeting through live Gemini or offline PAI voice when active."""
+        if getattr(self.ui, "muted", False):
+            return True
+        if self._offline_engine.active:
+            threading.Thread(
+                target=self._offline_engine.speak_text,
+                args=(text,),
+                daemon=True,
+                name="OfflineNewYearSay",
+            ).start()
+            return True
+        loop = getattr(self, "_loop", None)
+        sess = getattr(self, "session", None)
+        if not loop or not sess:
+            return False
+
+        prompt = (
+            "[NEW YEAR CELEBRATION] Speak warmly in your natural voice using ONLY "
+            f"this exact greeting (concise, heartfelt, no extra commentary): {text}"
+        )
+
+        async def _say_ny():
+            try:
+                await sess.send_client_content(
+                    turns={"role": "user", "parts": [{"text": prompt}]},
+                    turn_complete=True,
+                )
+            except Exception as e:
+                print(f"[NewYearSay] {e}")
+
+        try:
+            asyncio.run_coroutine_threadsafe(_say_ny(), loop)
+            return True
+        except Exception as e:
+            print(f"[NewYearSay] {e}")
+            return False
 
     def request_reconnect(self, keep_context: bool = True, reason: str = ""):
         """Thread-safe: ask the run loop to tear down and rebuild the Live
