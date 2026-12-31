@@ -449,6 +449,25 @@ class SecurityManager:
                 f"Enrolled Normal Users: {', '.join(normals) if normals else 'none'}"
             )
 
+    def is_visual_permission_allowed(
+        self,
+        permission: str,
+        *,
+        zero_cost_mode: bool = True,
+        cloud_authorized: bool = False,
+    ) -> tuple[bool, str]:
+        """Granular visual capability gate respecting ZERO_COST_MODE and biometric tier."""
+        from visual_engine.permissions import check_visual_permission
+
+        with self._lock:
+            dec = check_visual_permission(
+                self,
+                permission,
+                zero_cost_mode=zero_cost_mode,
+                cloud_authorized=cloud_authorized,
+            )
+            return dec.allowed, dec.reason
+
     def snapshot(self) -> dict:
         with self._lock:
             return {

@@ -479,7 +479,7 @@ def _read(name: str) -> str:
 
 class DashboardServer:
 
-    def __init__(self):
+    def __init__(self, security_manager=None):
         self._ip                          = _local_ip()
         self._tokens: set[str]            = set()
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
@@ -489,6 +489,7 @@ class DashboardServer:
         self._command_queue               = asyncio.Queue()
         self._wake_callback               = None
         self._connect_callback            = None
+        self._security_manager            = security_manager
         self._pending_keys: dict[str, float] = {}
         self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
@@ -545,6 +546,9 @@ class DashboardServer:
 
     def set_connect_callback(self, fn) -> None:
         self._connect_callback = fn
+
+    def set_security_manager(self, security_manager) -> None:
+        self._security_manager = security_manager
 
     # ── broadcast ────────────────────────────────────────────────────────
 
@@ -862,6 +866,19 @@ class DashboardServer:
             finally:
                 self._clients.discard(websocket)
 
+        try:
+            from visual_engine.nodes.router import create_visual_router
+
+            app.include_router(
+                create_visual_router(
+                    is_user_authorized=_auth,
+                    is_ws_token_valid=lambda t: bool(t) and t in self._tokens,
+                    security_manager_fn=lambda: self._security_manager,
+                )
+            )
+        except Exception as exc:
+            print(f"[VisualEngine] Router mount skipped: {exc}")
+
         return app
 
     # ── serve ─────────────────────────────────────────────────────────────
@@ -928,4 +945,18 @@ class DashboardServer:
         proto = "https" if use_ssl else "http"
         print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
         print("[Dashboard] Press 'Remote Control' in PAI UI to get the QR code.")
-        await uvicorn.Server(cfg).serve()
+
+        primary_worker = None
+        try:
+            from visual_engine.workers.primary_worker import PrimaryImageWorker
+            primary_worker = PrimaryImageWorker()
+            primary_worker.register_primary_node()
+            primary_worker.start_background()
+        except Exception as exc:
+            print(f"[VisualEngine] Primary worker not started: {exc}")
+
+        try:
+            await uvicorn.Server(cfg).serve()
+        finally:
+            if primary_worker is not None:
+                primary_worker.stop()

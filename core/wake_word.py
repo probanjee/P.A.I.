@@ -325,7 +325,8 @@ $gNormalWrap.Weight = 0.85
 $cIgnore = New-Object System.Speech.Recognition.Choices @(
     "what time is it", "what is the weather today", "turn on the lights",
     "hello world", "hey guy", "hey my friend", "hi everyone",
-    "okay everyone lets go", "good morning", "how are you", "never mind",
+    "okay everyone lets go", "okay I think so", "I think so",
+    "good morning", "how are you", "never mind",
     "excuse me", "thank you", "bye", "good bye", "goodbye", "hey bye",
     "bye bye", "yes", "no", "okay", "ok", "hello"
 )

@@ -3,6 +3,8 @@ config/api_keys.json
 config/biometrics/
 config/certs/
 config/whatsapp_web/
+config/visual_node_secret.key
+config/visual_db.env
 **/token*.json
 **/client_secret*.json
 *credentials*.json
@@ -12,6 +14,7 @@ config/whatsapp_web/
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
 memory/*.db
+data/
 
 # ── Python build noise ────────────────────────────────────────────────────────
 __pycache__/

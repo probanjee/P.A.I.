@@ -733,8 +733,9 @@ class PaiLive:
         self.ui.get_plugins = self._plugin_registry.list_for_ui
         self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
-        if getattr(self.ui, "_new_year", None) is not None:
-            self.ui._new_year.attach_voice_hooks(
+        _ny = getattr(self.ui, "_new_year", None)
+        if _ny is not None and hasattr(_ny, "attach_voice_hooks"):
+            _ny.attach_voice_hooks(
                 speak_fn=self._new_year_speak,
                 is_muted_fn=lambda: bool(self.ui.muted),
             )
@@ -3709,7 +3710,7 @@ class PaiLive:
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:
             from dashboard.server import DashboardServer
-            self._dashboard = DashboardServer()
+            self._dashboard = DashboardServer(security_manager=self._security)
             self._dashboard.set_connect_callback(self._on_phone_connected)
             _dash_task = asyncio.create_task(self._dashboard.serve())
 

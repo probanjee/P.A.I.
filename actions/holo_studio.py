@@ -48,30 +48,39 @@ def holo_studio(
         return f"Opened 3D hologram from exact path: {found}"
 
     # generate (default)
-    desc = prompt or source or "futuristic holographic core"
-    out_path, mode = generate_holo_image(desc)
+    desc = prompt or source or "detailed product photograph on studio table"
+    renderer = str(params.get("renderer") or "auto").strip().lower()
+    mode_op = str(params.get("mode") or "text_to_image").strip().lower()
+    src_path = None
+    if source:
+        found_src = artifact_registry.find_artifact(source)
+        if found_src and found_src.is_file():
+            src_path = found_src
+    out_path, mode = generate_holo_image(
+        desc, renderer=renderer, mode=mode_op, source_path=src_path
+    )
     if player and hasattr(player, "open_holo_studio"):
         player.open_holo_studio(str(out_path))
     label = (
-        "Gemini 3D Image" if "image" in mode
-        else ("AI 3D Blueprint" if mode == "gemini-blueprint" else "Procedural 3D Hologram")
+        "Procedural Technical Renderer"
+        if mode == "procedural_tech"
+        else f"Local ComfyUI ({mode})"
     )
     return (
-        f"Created 3D-style hologram ({label}) and opened it in the holographic studio "
-        f"with gesture support. Exact saved path: {out_path}"
+        f"Generated image preview ({label}) and opened it in the studio. "
+        f"Exact saved path: {out_path}"
     )
 
 
 TOOL = {
     "name": "holo_studio",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "security_tier": "normal",
     "description": (
-        "Opens PAI's special 3D Holographic Image Studio window/widget. Can generate "
-        "3D-style holographic images (saved under C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages), "
-        "open an existing image into a 3D multi-layer scene, toggle webcam finger/hand gestures "
-        "(zoom via pinch, rotate via palm, skeleton brake layer separation via finger splay/two hands), "
-        "or adjust zoom/rotation/skeleton separation directly."
+        "Opens PAI's Visual & 3D Studio widget. Generates real local AI images via "
+        "ComfyUI/SDXL following user intent (saved under PaiProjects/HoloImages and VisualAssets), "
+        "supports image-to-image/upscale/bg-removal or optional technical wireframe rendering "
+        "(renderer='procedural_tech'), opens existing images, and controls zoom/rotation/gestures."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -79,15 +88,25 @@ TOOL = {
             "action": {
                 "type": "STRING",
                 "enum": ["generate", "open", "transform", "gestures", "close"],
-                "description": "Operation to perform in the 3D Holographic Studio.",
+                "description": "Operation to perform in the Visual Studio.",
             },
             "prompt": {
                 "type": "STRING",
-                "description": "Description of the 3D image to generate (for action='generate').",
+                "description": "Description of the image to generate or edit (for action='generate').",
             },
             "source": {
                 "type": "STRING",
-                "description": "Existing image path or name (for action='open').",
+                "description": "Existing image path or name (for action='open' or image editing).",
+            },
+            "renderer": {
+                "type": "STRING",
+                "enum": ["auto", "procedural_tech"],
+                "description": "Default 'auto' uses real local AI generation; 'procedural_tech' uses optional wireframe renderer.",
+            },
+            "mode": {
+                "type": "STRING",
+                "enum": ["text_to_image", "image_to_image", "bg_remove", "upscale"],
+                "description": "Image generation/editing operation when action='generate'.",
             },
             "zoom": {
                 "type": "NUMBER",

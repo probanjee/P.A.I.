@@ -249,73 +249,45 @@ def _gemini_blueprint_hologram(prompt: str, out_path: Path) -> bool:
     return True
 
 
-def generate_holo_image(prompt: str, api_key: str | None = None) -> tuple[Path, str]:
-    """Generate a 3D-style image via Gemini native image models (with offline fallback)."""
+def generate_holo_image(
+    prompt: str,
+    api_key: str | None = None,
+    *,
+    renderer: str = "auto",
+    mode: str = "text_to_image",
+    source_path: str | Path | None = None,
+) -> tuple[Path, str]:
+    """Generate an image via local zero-cost ComfyUI/SDXL by default.
+
+    Procedural neon wireframe rendering is strictly opt-in via
+    ``renderer='procedural_tech'`` and is no longer used as the default output.
+    """
     out_dir = artifact_registry.HOLO_IMAGES_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_path = out_dir / f"{_sanitize_slug(prompt)}_{ts}.png"
 
-    styled_prompt = (
-        f"High-detail 3D isometric holographic CAD render of {prompt.strip()}, "
-        "bright glowing volumetric subject floating in center on pure solid black background, "
-        "strong 3D depth shading, rim lighting, cyan and white technical wireframe accents, no text"
+    ren = (renderer or "auto").strip().lower()
+    if ren in ("procedural", "procedural_tech", "wireframe"):
+        _synthesize_procedural_hologram(prompt, out_path)
+        resolved = artifact_registry.register_artifact(out_path, kind="holo_image", label=prompt[:60])
+        return Path(resolved), "procedural_tech"
+
+    # Default path: local zero-cost ComfyUI/SDXL pipeline (respects user intent)
+    from visual_engine.workers.primary_worker import PrimaryImageWorker
+
+    worker = PrimaryImageWorker()
+    src = Path(source_path).expanduser().resolve() if source_path else None
+    summary = worker.run_sync(
+        task_type=mode or "text_to_image",
+        prompt=(prompt or "").strip(),
+        source_path=src,
     )
-
-    if not api_key:
-        try:
-            from memory.config_manager import get_gemini_key
-            api_key = get_gemini_key()
-        except Exception:
-            api_key = None
-
-    mode = "procedural_fallback"
-    if api_key:
-        try:
-            from google import genai
-            from google.genai import types as gtypes
-
-            client = genai.Client(api_key=api_key)
-            for model_name in (
-                "gemini-2.5-flash-image",
-                "gemini-3.1-flash-image",
-                "gemini-3-pro-image",
-            ):
-                try:
-                    resp = client.models.generate_content(
-                        model=model_name,
-                        contents=styled_prompt,
-                        config=gtypes.GenerateContentConfig(
-                            response_modalities=["IMAGE", "TEXT"],
-                        ),
-                    )
-                    for cand in (getattr(resp, "candidates", None) or []):
-                        content = getattr(cand, "content", None)
-                        for part in (getattr(content, "parts", None) or []):
-                            inline = getattr(part, "inline_data", None)
-                            raw = getattr(inline, "data", None) if inline else None
-                            if raw:
-                                out_path.write_bytes(raw)
-                                mode = model_name
-                                break
-                        if out_path.exists():
-                            break
-                    if out_path.exists():
-                        break
-                except Exception as e:
-                    print(f"[HoloStudio] Image model {model_name} failed: {e}")
-                    continue
-        except Exception as e:
-            print(f"[HoloStudio] Client error: {e}")
-
-    if not out_path.exists():
-        if _gemini_blueprint_hologram(prompt, out_path):
-            mode = "gemini-blueprint"
-        else:
-            _synthesize_procedural_hologram(prompt, out_path)
-
-    resolved = artifact_registry.register_artifact(out_path, kind="holo_image", label=prompt[:60])
-    return Path(resolved), mode
+    gen_path = Path(summary["storage_uri"])
+    out_path.write_bytes(gen_path.read_bytes())
+    model_used = str(summary.get("model_id") or "comfyui_sdxl")
+    resolved = artifact_registry.register_artifact(out_path, kind="visual_image", label=prompt[:60])
+    return Path(resolved), model_used
 
 
 # ── True Volumetric 3D Extruded Mesh + Skeleton Separation Canvas ────────────
@@ -756,9 +728,9 @@ class HoloImageStudioWidget(HoloFloatWidget):
             self._status_lbl.setText(f"Generation failed: {mode}")
             return
         self.open_image(path_str)
-        src_note = mode if "gemini" in mode else "Procedural 3D Hologram"
-        self._status_lbl.setText(f"Saved ({src_note}): {path_str}")
-        self._logger_cb(f"SYS: 3D hologram saved at {path_str} ({src_note}).")
+        src_note = "Procedural Technical Renderer" if mode == "procedural_tech" else f"Local AI ({mode})"
+        self._status_lbl.setText(f"Preview ready ({src_note}): {path_str}")
+        self._logger_cb(f"SYS: Image preview saved at {path_str} ({src_note}).")
 
     def open_image(self, path_str: str) -> bool:
         p = Path(path_str)
