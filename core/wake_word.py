@@ -557,18 +557,52 @@ _STANDBY_PHRASE_RE = re.compile(
     r"^(?:(?:hey|ok|okay|hi|well)\s+)?"
     r"(?:(?:pai|pi|pie|p\s*a\s*i|prosenjit|prosonjit|prasenjit)\s+)?"
     r"(?:please\s+)?"
-    r"(?:go\s+(?:to\s+|on\s+|into\s+)?stand\s*by(?:\s+mode)?|stand\s*by\s+now)"
+    r"(?:"
+    r"go\s+(?:to\s+|on\s+|into\s+)?stand\s*by(?:\s+mode)?"
+    r"|enter\s+stand\s*by(?:\s+mode)?"
+    r"|stand\s*by(?:\s+mode|\s+now)?"
+    r"|(?:go\s+(?:to\s+)?|enter\s+)sleep(?:\s+mode)?"
+    r"|sleep\s+mode"
+    r"|(?:go\s+|enter\s+)?dormant(?:\s+mode)?"
+    r"|pause\s+(?:the\s+)?(?:interaction|conversation|listening)"
+    r"|stop\s+(?:the\s+)?(?:interaction|listening|talking)"
+    r")"
     r"(?:\s+(?:please|now|sir))?$"
+)
+
+_EXPLICIT_SHUTDOWN_RE = re.compile(
+    r"\b(?:"
+    r"shut\s*down|shutdown|power\s*off|terminate|"
+    r"(?:exit|quit)\s*(?:pai|prosenjit|app|application|program|completely|now)?|"
+    r"close\s+(?:the\s+)?(?:app|application|program|window|pai|prosenjit|yourself)"
+    r")\b"
+)
+
+_STANDBY_HINT_RE = re.compile(
+    r"\b(?:stand\s*by|sleep|dormant|pause|stop\s+(?:listening|talking|interaction|the\s+interaction))\b"
 )
 
 
 def is_standby_phrase(text: str) -> bool:
-    """Return True if *text* is a direct 'Go standby' sleep command."""
+    """Return True if *text* commands entering dormant sleep / standby mode."""
     norm = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
     norm = re.sub(r"\s+", " ", norm).strip()
     if not norm:
         return False
     return bool(_STANDBY_PHRASE_RE.match(norm))
+
+
+def is_explicit_shutdown_phrase(text: str) -> bool:
+    """Return True ONLY when *text* explicitly asks to close/exit/shut down the app process.
+
+    Requests to standby, sleep, go dormant, pause, or stop listening/interacting
+    return False so PAI never exits accidentally instead of sleeping.
+    """
+    norm = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm or _STANDBY_HINT_RE.search(norm) or _STANDBY_PHRASE_RE.match(norm):
+        return False
+    return bool(_EXPLICIT_SHUTDOWN_RE.search(norm))
 
 
 _HANNING_256 = np.hanning(_SUBFRAME_SAMPLES).astype(np.float32)

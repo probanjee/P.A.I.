@@ -91,7 +91,8 @@ from memory.memory_manager import (
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_pai,
 # system_status).
 from actions.screen_processor  import (
-    _capture_camera, _capture_screen, _get_camera_index, _cv2_backend,
+    _capture_camera, _capture_screen, capture_screen_live_frame,
+    _get_camera_index, _cv2_backend,
 )
 from actions.system_monitor    import SystemMonitor, get_system_status
 from actions.proactive         import ProactiveEngine
@@ -143,7 +144,7 @@ PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
 #
 # It is reassigned on every connect, so a model that runs out of quota is
 # stepped over and the assistant keeps talking instead of failing to start.
-from core.wake_word import is_standby_phrase
+from core.wake_word import is_explicit_shutdown_phrase, is_standby_phrase
 LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
@@ -305,9 +306,10 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
     ]
     if has_vision:
         out.append(
-            "- Your sight is not continuous. You see nothing until you call a "
-            "vision tool, and then only that single frame at that moment — you "
-            "cannot watch, monitor or notice something changing on screen.")
+            "- Live continuous screen sight is active while you are awake (~1 FPS "
+            "live screen video stream), so you see the user's computer display in "
+            "real time without taking snapshots or screenshots. Use "
+            "screen_process(angle='camera') only when asked to view the webcam.")
     else:
         out.append("- You have no sight at all in this build.")
     if has_mic:
@@ -390,18 +392,18 @@ TOOL_DECLARATIONS = [
     {
         "name": "screen_process",
         "description": (
-            "Captures the screen or webcam image and lets you analyze it. "
-            "MUST be called when user asks what is on screen, what you see, "
-            "look at camera, analyze my screen, etc. "
-            "You have NO visual ability without this tool. "
-            "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
+            "Live screen video is ALREADY streaming continuously to you while awake — "
+            "you already see what is on the computer screen in real time without taking "
+            "snapshots or screenshots! Call this tool ONLY with angle='camera' when the "
+            "user asks you to look through the webcam, OR with angle='screen' only if "
+            "live screen feed needs an immediate high-detail refresh. "
             "When using camera: the live view stays open until user says close it or calls close_camera."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "angle": {"type": "STRING", "description": "'screen' to capture display, 'camera' for webcam. Default: 'screen'"},
-                "text":  {"type": "STRING", "description": "The question or instruction about the captured image"}
+                "angle": {"type": "STRING", "description": "'camera' for webcam (primary use), or 'screen' to force a display refresh. Default: 'camera'"},
+                "text":  {"type": "STRING", "description": "The question or instruction about what to look at"}
             },
             "required": ["text"]
         }
@@ -443,10 +445,11 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_pai",
         "description": (
-            "Shuts down the assistant completely. "
-            "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop PAI. "
-            "The user can say this in ANY language."
+            "Terminates and exits the entire desktop application process. "
+            "ONLY call when the user explicitly commands shutting down, exiting, or quitting "
+            "the application itself (e.g. 'shut down PAI', 'exit the app', 'quit completely'). "
+            "NEVER call shutdown_pai for standby, sleep, dormant mode, pausing interaction, "
+            "stopping interaction, or stopping listening — ALWAYS call go_standby instead."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -556,8 +559,11 @@ TOOL_DECLARATIONS = [
     {
         "name": "go_standby",
         "description": (
-            "Put PAI into standby/sleep mode immediately when the user says 'Go standby' "
-            "or asks you to enter standby mode. Stops listening until woken by wake word."
+            "Put PAI into a dormant sleep/standby state without closing the app. "
+            "MUST be called whenever user interaction is paused or stopped, or when the user says "
+            "'Go standby', 'standby', 'sleep', 'go to sleep', 'dormant mode', "
+            "'pause interaction', 'stop interaction', or 'stop listening'. "
+            "PAI enters SLEEPING mode until woken by wake word ('Hey PAI' / 'Hey Prosenjit')."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -621,6 +627,10 @@ class PaiLive:
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
+        self._live_screen_enabled  = True    # continuous live screen video stream while awake
+        self._last_live_frame_ts   = 0.0
+        self._live_in_buf_text     = ""
+        self._last_user_text       = ""
         self._interrupted          = False   # True while draining audio after user interrupt
         # Transcript-driven mouth shapes for the avatar. Fed from the receive
         # loop as words arrive, drained by the playback loop against the audio.
@@ -1060,10 +1070,14 @@ class PaiLive:
         was_awake = self._awake
         self._awake = True
         self._interrupted = False
+        self._live_in_buf_text = ""
+        self._last_user_text = ""
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
         if self._wake_detector:
             self._wake_detector.reset_state()
-        if not self.ui.muted:
+        if self._wake_enabled and not self._awake:
+            self.ui.set_state("SLEEPING")
+        elif not self.ui.muted:
             self.ui.set_state("LISTENING")
         if not was_awake or greeting_prompt:
             self.ui.write_log(f"SYS: Awake — {reason}.")
@@ -1089,8 +1103,8 @@ class PaiLive:
         self.ui.set_state("SLEEPING")
         self.ui.write_log(f"SYS: Sleeping — {reason}.")
 
-    def _enter_standby(self, reason: str = "standby command ('Go standby')") -> None:
-        """Enter voice-wake standby/sleep cleanly from any text, live, or offline channel."""
+    def _enter_standby(self, reason: str = "standby / dormant mode") -> None:
+        """Enter dormant voice-wake sleep mode cleanly without exiting the app."""
         if self._offline_engine.active:
             self._offline_engine.interrupt()
         self._interrupted = True
@@ -1110,10 +1124,10 @@ class PaiLive:
         self.sleep(reason=reason)
 
     def _maybe_handle_standby_phrase(self, text: str) -> bool:
-        """Intercept 'Go standby' immediately without sending a conversational reply."""
+        """Intercept standby/sleep/pause commands immediately into dormant sleep mode."""
         if not is_standby_phrase(text):
             return False
-        self._enter_standby(reason="standby command ('Go standby')")
+        self._enter_standby(reason=f"standby command ('{text.strip()[:48]}')")
         return True
 
     async def _run_sleep_watch(self) -> None:
@@ -2031,6 +2045,8 @@ class PaiLive:
         return True
 
     def _on_text_command(self, text: str):
+        self._last_user_text = text or ""
+        self._live_in_buf_text = text or ""
         if self._check_and_handle_name_violation(text):
             return
         if self._maybe_handle_dev_mode_phrase(text):
@@ -2089,6 +2105,8 @@ class PaiLive:
             self._out_level = 0.0
         if value:
             self.ui.set_state("SPEAKING")
+        elif self._wake_enabled and not self._awake:
+            self.ui.set_state("SLEEPING")
         elif not self.ui.muted:
             self.ui.set_state("LISTENING")
 
@@ -2513,38 +2531,40 @@ class PaiLive:
             elif name == "screen_process":
                 import time as _t_mod
                 _now = _t_mod.monotonic()
-                _cooldown = 4.0  # seconds — covers echo window after speaking ends
-                if self._vision_busy or (_now - self._vision_last_time) < _cooldown:
-                    _wait = max(0, _cooldown - (_now - self._vision_last_time))
-                    print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
-                    result = "Vision is still processing the previous request. I will not call this again."
+                angle = str(args.get("angle") or "screen").lower().strip()
+                user_text = str(args.get("text") or "What is on screen?").strip()
+                if angle != "camera" and self._live_screen_enabled:
+                    # Push one fresh live video frame immediately if > 0.4s old and reply
+                    # directly from live sight — never take/announce a static snapshot.
+                    if (_now - self._last_live_frame_ts) >= 0.4 and self.out_queue is not None:
+                        try:
+                            img_b, mime_t, _ = await loop.run_in_executor(None, capture_screen_live_frame)
+                            self.out_queue.put_nowait({"kind": "video", "data": img_b, "mime_type": mime_t})
+                            self._last_live_frame_ts = _now
+                        except Exception:
+                            pass
+                    result = (
+                        "[LIVE_SCREEN_ACTIVE] Continuous live screen video is already streaming to you "
+                        "right now — answer directly from the live screen video you see without saying screenshot."
+                    )
                 else:
-                    self._vision_busy      = True
-                    self._vision_last_time = _now
-                    angle     = args.get("angle", "screen").lower()
-                    user_text = args.get("text", "What do you see?")
-                    if angle == "camera":
+                    _cooldown = 4.0  # seconds — covers echo window after speaking ends
+                    if self._vision_busy or (_now - self._vision_last_time) < _cooldown:
+                        _wait = max(0, _cooldown - (_now - self._vision_last_time))
+                        print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
+                        result = "Vision is still processing the previous request. I will not call this again."
+                    else:
+                        self._vision_busy      = True
+                        self._vision_last_time = _now
                         img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
                         self.ui.start_camera_stream()
                         self._vision_cam_active = True
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
-                    self._pending_vision = (img_b, mime_t, user_text, angle)
-                    # The image is attached to this same exchange, so there is
-                    # nothing to stall for and nothing to announce. Asking for an
-                    # acknowledgement here is what produced two spoken answers —
-                    # the model filled that turn by answering the question from
-                    # imagination, then answered it again once it could see.
-                    result = (
-                        f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
-                        f"same exchange. Do not acknowledge and do not answer yet — the image "
-                        f"is arriving with this result. Reply once, from what you actually see "
-                        f"in it."
-                    )
+                        self._pending_vision = (img_b, mime_t, user_text, "camera")
+                        result = (
+                            "[VISION_ACTIVE] Camera frame attached to this same exchange. "
+                            "Do not acknowledge and do not answer yet — reply once from what you see."
+                        )
 
             elif name == "go_standby":
                 self._enter_standby("standby command ('Go standby')")
@@ -2572,21 +2592,30 @@ class PaiLive:
                     result = "Specify action (add/remove/list) and a topic."
 
             elif name == "shutdown_pai":
-                self.ui.write_log("SYS: Shutdown requested.")
-                async def _do_shutdown():
-                    await self._save_session_summary()
-                    if self.session:
-                        try:
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
-                                turn_complete=True,
-                            )
-                        except Exception:
-                            pass
-                    await asyncio.sleep(1.5)
-                    import os as _os
-                    _os._exit(0)
-                asyncio.create_task(_do_shutdown())
+                _recent_in = (self._live_in_buf_text or self._last_user_text or "").strip()
+                if not is_explicit_shutdown_phrase(_recent_in):
+                    self.ui.write_log(
+                        "SYS: Rerouted shutdown request to dormant sleep mode "
+                        "(say 'shut down PAI' explicitly to exit)."
+                    )
+                    self._enter_standby("standby / dormant mode")
+                    result = "Entered dormant sleep/standby mode (use explicit shutdown command to exit app)."
+                else:
+                    self.ui.write_log("SYS: Shutdown requested.")
+                    async def _do_shutdown():
+                        await self._save_session_summary()
+                        if self.session:
+                            try:
+                                await self.session.send_client_content(
+                                    turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
+                                    turn_complete=True,
+                                )
+                            except Exception:
+                                pass
+                        await asyncio.sleep(1.5)
+                        import os as _os
+                        _os._exit(0)
+                    asyncio.create_task(_do_shutdown())
 
             elif self._action_registry.has(name):
                 # file_processor: fall back to the currently-uploaded file when none is given
@@ -2638,7 +2667,9 @@ class PaiLive:
             traceback.print_exc()
             self.speak_error(name, e)
 
-        if not self.ui.muted:
+        if self._wake_enabled and not self._awake:
+            self.ui.set_state("SLEEPING")
+        elif not self.ui.muted:
             self.ui.set_state("LISTENING")
 
         print(f"[PAI] 📤 {name} → {str(result)[:80]}")
@@ -2661,17 +2692,62 @@ class PaiLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
-            # Gemini 3.x Live rejects the old realtime_input.media_chunks field
-            # (what `media=...` maps to) and closes the socket with a 1007. Send
-            # mic / phone PCM through the new `audio` field instead. Queue items
-            # are {"data": <bytes>, "mime_type": <str>} from _listen_audio and
-            # the phone relay.
-            await self.session.send_realtime_input(
-                audio=types.Blob(
-                    data=msg["data"],
-                    mime_type=msg.get("mime_type", "audio/pcm"),
+            if msg.get("kind") == "video":
+                await self.session.send_realtime_input(
+                    video=types.Blob(
+                        data=msg["data"],
+                        mime_type=msg.get("mime_type", "image/jpeg"),
+                    )
                 )
-            )
+            else:
+                # Gemini 3.x Live rejects the old realtime_input.media_chunks field
+                # (what `media=...` maps to) and closes the socket with a 1007. Send
+                # mic / phone PCM through the new `audio` field instead.
+                await self.session.send_realtime_input(
+                    audio=types.Blob(
+                        data=msg["data"],
+                        mime_type=msg.get("mime_type", "audio/pcm"),
+                    )
+                )
+
+    async def _stream_live_screen(self):
+        """Continuously stream live desktop frames (<=1 FPS) while awake and unlocked."""
+        loop = asyncio.get_running_loop()
+        last_thumb: bytes | None = None
+        last_sent = 0.0
+        while True:
+            await asyncio.sleep(0.5)
+            if (
+                not self.session
+                or not self._awake
+                or not self._live_screen_enabled
+                or self._security.is_locked()
+            ):
+                continue
+            now = time.monotonic()
+            if (now - last_sent) < 1.0:
+                continue
+            try:
+                img_b, mime_t, thumb = await loop.run_in_executor(None, capture_screen_live_frame)
+            except Exception:
+                continue
+            changed = last_thumb is None or len(thumb) != len(last_thumb)
+            if not changed:
+                diffs = sum(abs(a - b) for a, b in zip(thumb, last_thumb))
+                changed = (diffs / max(1, len(thumb))) >= 2.2
+            if not changed and (now - last_sent) < 4.0:
+                continue
+            q = self.out_queue
+            if q is None or q.qsize() > 20:
+                # Never stall audio frames when network backpressure rises.
+                continue
+            try:
+                q.put_nowait({"kind": "video", "data": img_b, "mime_type": mime_t})
+                last_thumb = thumb
+                last_sent = now
+                self._last_live_frame_ts = now
+            except Exception:
+                pass
 
     async def _listen_audio(self):
         print("[PAI] 🎤 Mic started")
@@ -2910,9 +2986,12 @@ class PaiLive:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
                                 in_buf.append(txt)
+                                _in_so_far = " ".join(in_buf).strip()
+                                self._live_in_buf_text = _in_so_far
+                                self._last_user_text = _in_so_far
                                 self._last_user_speech = time.monotonic()
-                                if self._awake and is_standby_phrase(" ".join(in_buf).strip()):
-                                    self._enter_standby("standby command ('Go standby')")
+                                if self._awake and is_standby_phrase(_in_so_far):
+                                    self._enter_standby(f"standby command ('{_in_so_far[:48]}')")
                                 u_emo, u_int = infer_emotion_from_text(txt)
                                 if u_emo != "calm":
                                     self._emotion_engine.set(u_emo, u_int, reason="user_tone")
@@ -2936,17 +3015,20 @@ class PaiLive:
 
                             full_in = " ".join(in_buf).strip()
                             if full_in:
+                                self._last_user_text = full_in
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
                                 if self._check_and_handle_name_violation(full_in):
                                     in_buf = []
                                     out_buf = []
+                                    self._live_in_buf_text = ""
                                     self._visemes.reset()
                                     continue
                                 if self._maybe_handle_standby_phrase(full_in):
                                     in_buf = []
                                     out_buf = []
+                                    self._live_in_buf_text = ""
                                     self._visemes.reset()
                                     continue
                                 self._maybe_handle_dev_mode_phrase(full_in)
@@ -2956,6 +3038,7 @@ class PaiLive:
                                         "text": full_in,
                                         "ts": datetime.now().isoformat(),
                                     }))
+                            self._live_in_buf_text = ""
                             in_buf = []
 
                             full_out = " ".join(out_buf).strip()
@@ -3736,6 +3819,7 @@ class PaiLive:
                     self._reconnect_event.clear()  # ignore requests from before this session
                     tg.create_task(self._watch_reconnect())
                     tg.create_task(self._send_realtime())
+                    tg.create_task(self._stream_live_screen())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
                     tg.create_task(self._play_audio())

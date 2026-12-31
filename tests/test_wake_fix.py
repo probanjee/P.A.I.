@@ -21,7 +21,13 @@ if str(_PAI_DIR) not in sys.path:
 
 from core import ollama_offline
 from core import wake_word
-from core.wake_word import SAMPLE_RATE, WakeWordDetector, is_standby_phrase, match_wake_phrase
+from core.wake_word import (
+    SAMPLE_RATE,
+    WakeWordDetector,
+    is_explicit_shutdown_phrase,
+    is_standby_phrase,
+    match_wake_phrase,
+)
 
 
 def _synth_wav_int16(phrase: str, rate: int = 0) -> np.ndarray:
@@ -141,7 +147,13 @@ class TestWakeWordRulesAndVoice(unittest.TestCase):
             "Hey PAI, go standby",
             "PAI go standby please",
             "Prosenjit go to standby now",
-            "enter standby" if False else "standby now",
+            "standby now",
+            "enter dormant mode",
+            "go dormant",
+            "go to sleep",
+            "pause interaction",
+            "stop interaction",
+            "stop listening",
         ):
             self.assertTrue(is_standby_phrase(cmd), f"Expected standby match for {cmd!r}")
         for non_cmd in (
@@ -150,8 +162,24 @@ class TestWakeWordRulesAndVoice(unittest.TestCase):
             "Stand by me",
             "Hey PAI wake up",
             "when does my laptop go to standby",
+            "pause the video please",
         ):
             self.assertFalse(is_standby_phrase(non_cmd), f"Unexpected standby match for {non_cmd!r}")
+
+    def test_is_explicit_shutdown_phrase_blocks_standby_and_allows_explicit_exit(self):
+        for s_cmd in (
+            "Go standby",
+            "pause interaction",
+            "stop interaction",
+            "stop listening",
+            "go to sleep",
+            "enter dormant mode",
+            "close app to sleep",
+            "",
+        ):
+            self.assertFalse(is_explicit_shutdown_phrase(s_cmd), f"Should NOT shutdown on {s_cmd!r}")
+        for x_cmd in ("shut down PAI", "shutdown now", "exit the app", "quit PAI", "close the application"):
+            self.assertTrue(is_explicit_shutdown_phrase(x_cmd), f"Should allow explicit shutdown on {x_cmd!r}")
 
     @unittest.skipUnless(sys.platform == "win32" and wake_word._sapi_available(), "Windows SAPI required")
     def test_detector_hears_quiet_fast_wrapped_and_resampled_wake_speech(self):
@@ -275,6 +303,7 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
                 await asyncio.sleep(60.0)
 
         pai._send_realtime = _driver
+        pai._stream_live_screen = _park_forever
         pai._listen_audio = _park_forever
         pai._receive_audio = _park_forever
         pai._play_audio = _park_forever
@@ -355,6 +384,88 @@ class TestPaiStartupAwakeAndOfflineState(unittest.TestCase):
         pai._offline_engine._active = True
         with patch.object(pai._offline_engine, "chat", side_effect=AssertionError("Should not call LLM")):
             pai._offline_engine.handle_user_text("Go standby")
+        self.assertFalse(pai._awake)
+        self.assertEqual(ui.states[-1], "SLEEPING")
+
+    def test_shutdown_pai_tool_reroutes_standby_to_sleep_without_exit(self):
+        import os as _os
+        import main
+
+        ui = _DummyUI()
+        with patch("core.biometrics.has_any_profile", return_value=False):
+            pai = main.PaiLive(ui)
+            pai._security.mode = "creator"
+            pai._security.face_verified = True
+        pai._ensure_wake_detector = lambda: True
+
+        async def _call_tool(name: str, args: dict):
+            fc = type("_FC", (), {"id": "1", "name": name, "args": args})()
+            return await pai._execute_tool(fc)
+
+        for phrase in ("Go standby", "pause interaction", "stop listening", "go to sleep", ""):
+            pai._awake = True
+            pai._live_in_buf_text = phrase
+            pai._last_user_text = phrase
+            ui.set_state("LISTENING")
+            with patch.object(_os, "_exit", side_effect=AssertionError("Must not exit on standby")):
+                resp = asyncio.run(_call_tool("shutdown_pai", {}))
+            self.assertFalse(pai._awake, f"Expected dormant SLEEPING for phrase={phrase!r}")
+            self.assertEqual(ui.states[-1], "SLEEPING")
+            self.assertIn("dormant", resp.response["result"].lower())
+
+    def test_live_screen_streaming_sends_video_blobs_and_pauses_in_standby(self):
+        from actions import screen_processor as sp
+        import main
+
+        ui = _DummyUI()
+        with patch("core.biometrics.has_any_profile", return_value=False):
+            pai = main.PaiLive(ui)
+            pai._security.mode = "creator"
+            pai._security.face_verified = True
+        pai._ensure_wake_detector = lambda: True
+
+        sent_calls: list[dict] = []
+
+        class _MockSession:
+            async def send_realtime_input(self, **kwargs):
+                sent_calls.append(kwargs)
+                if len(sent_calls) >= 2:
+                    raise asyncio.CancelledError()
+
+        pai.session = _MockSession()
+        pai.out_queue = asyncio.Queue(maxsize=20)
+        pai._awake = True
+
+        # Verify _send_realtime routes video blobs and audio blobs properly
+        pai.out_queue.put_nowait({"kind": "video", "data": b"jpegbytes", "mime_type": "image/jpeg"})
+        pai.out_queue.put_nowait({"data": b"pcmbytes", "mime_type": "audio/pcm"})
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(pai._send_realtime())
+        self.assertEqual(len(sent_calls), 2)
+        self.assertIsNotNone(sent_calls[0].get("video"))
+        self.assertEqual(sent_calls[0]["video"].data, b"jpegbytes")
+        self.assertEqual(sent_calls[0]["video"].mime_type, "image/jpeg")
+        self.assertIsNotNone(sent_calls[1].get("audio"))
+
+        # Verify live screen capture avoids slow PNG snapshots & returns compressed JPEG + thumb
+        fake_shot = type("_Shot", (), {"size": (160, 90), "rgb": b"\x80\x90\xa0" * (160 * 90)})()
+        with patch.object(sp, "_grab_primary_monitor", return_value=fake_shot):
+            jpg, mime, thumb = sp.capture_screen_live_frame()
+        self.assertEqual(mime, "image/jpeg")
+        self.assertTrue(jpg.startswith(b"\xff\xd8"))
+        self.assertEqual(len(thumb), 48 * 27)
+
+        # Verify screen_process reads live screen feed without pending screenshot snapshot
+        pai.out_queue = asyncio.Queue(maxsize=20)
+        pai._last_live_frame_ts = time.monotonic()
+        with patch.object(sp, "_grab_primary_monitor", return_value=fake_shot):
+            fc = type("_FC", (), {"id": "2", "name": "screen_process", "args": {"angle": "screen", "text": "What do you see?"}})()
+            resp = asyncio.run(pai._execute_tool(fc))
+        self.assertIn("LIVE_SCREEN_ACTIVE", resp.response["result"])
+        self.assertIsNone(pai._pending_vision)
+
+        # Standby pauses live screen stream cleanly
+        pai._enter_standby("standby command ('Go standby')")
         self.assertFalse(pai._awake)
         self.assertEqual(ui.states[-1], "SLEEPING")
 

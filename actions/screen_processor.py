@@ -85,18 +85,44 @@ def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]
         return img_bytes, f"image/{source_format.lower()}"
 
 
-def _capture_screen() -> tuple[bytes, str]:
-
+def _grab_primary_monitor():
+    """Capture the primary monitor raw frame via mss."""
     if not _MSS:
         raise RuntimeError("mss is not installed. Run: pip install mss")
-
     with mss.mss() as sct:
         monitors = sct.monitors          # [0] = all combined, [1..n] = real screens
         target   = monitors[1] if len(monitors) > 1 else monitors[0]
-        shot     = sct.grab(target)
-        png      = mss.tools.to_png(shot.rgb, shot.size)
+        return sct.grab(target)
 
+
+def _capture_screen() -> tuple[bytes, str]:
+    shot = _grab_primary_monitor()
+    png = mss.tools.to_png(shot.rgb, shot.size)
     return _compress(png, "PNG")
+
+
+def capture_screen_live_frame(
+    max_w: int = 1024,
+    max_h: int = 576,
+    quality: int = 68,
+) -> tuple[bytes, str, bytes]:
+    """Capture a lightweight live JPEG frame + tiny 48x27 luma fingerprint.
+
+    Skips PNG encoding completely so Gemini Live receives continuous real-time
+    screen updates (~1 FPS max) with minimal latency and zero snapshot feel.
+    """
+    shot = _grab_primary_monitor()
+    if _PIL:
+        img = PIL.Image.frombytes("RGB", shot.size, shot.rgb)
+        thumb = img.convert("L").resize((48, 27), PIL.Image.BILINEAR).tobytes()
+        img.thumbnail((max_w, max_h), PIL.Image.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=int(quality), optimize=False)
+        return buf.getvalue(), "image/jpeg", thumb
+
+    png = mss.tools.to_png(shot.rgb, shot.size)
+    data, mime = _compress(png, "PNG")
+    return data, mime, data[:256]
 
 
 def _cv2_backend() -> int:
