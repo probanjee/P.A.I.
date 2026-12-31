@@ -21,6 +21,7 @@ class ProviderCapability(str, Enum):
     SEGMENT = "segment"
     RECONSTRUCT_3D = "reconstruct_3d"
     MESH_PROCESS = "mesh_process"
+    RIG_INSPECT = "rig_inspect"
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,8 @@ class MeshProcessRequest:
     operations: list[str] = field(default_factory=lambda: ["validate", "normalize", "export_glb"])
     target_faces: int | None = None
     export_formats: list[str] = field(default_factory=lambda: ["glb"])
+    explode_factor: float = 0.0
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -131,6 +134,31 @@ class MeshProcessResult:
     validation: dict
     is_rigged: bool = False
     decomposition_method: str = "geometric_connected_islands_only"
+    bones: list[dict] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+
+
+@dataclass
+class RigInspectRequest:
+    mesh_path: Path
+    mode: str = "inspect"  # inspect | validate_rig | anatomical_overlay | auto_rig_static
+    anatomical_labels: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RigInspectResult:
+    ok: bool
+    has_rigging: bool
+    has_armature: bool
+    rigify_available: bool
+    armature_count: int = 0
+    bone_count: int = 0
+    bones: list[dict] = field(default_factory=list)
+    vertex_group_count: int = 0
+    anatomical_overlay: dict = field(default_factory=dict)
+    error_code: str | None = None
+    message: str = ""
+    metadata: dict = field(default_factory=dict)
 
 
 ProgressCallback = Callable[[float, str, str], None]

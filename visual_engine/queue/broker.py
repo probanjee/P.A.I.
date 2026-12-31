@@ -33,6 +33,7 @@ TASK_CAPABILITY_MAP: dict[str, str] = {
     "segment": "segment",
     "reconstruct_3d": "mesh_3d",
     "mesh_process": "mesh_proc",
+    "rig_inspect": "mesh_proc",
     "export": "mesh_proc",
 }
 

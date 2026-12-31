@@ -30,10 +30,16 @@ from visual_engine.providers.base import ImageGenRequest
 from visual_engine.providers.blender_proc import BlenderMeshProcessor
 from visual_engine.providers.comfyui import ComfyUIImageProvider
 from visual_engine.providers.recon_3d import ZeroCost3DReconProvider
+from visual_engine.providers.rigging import BlenderRiggingInspector
 from visual_engine.providers.sam2 import SAM2SegmentProvider
 from visual_engine.providers.vision_qwen import QwenVLUnderstandProvider
 from visual_engine.queue.broker import RedisVisualBroker
-from visual_engine.workers.mesh_tasks import run_mesh_process_task, run_reconstruct_3d_task
+from visual_engine.workers.mesh_tasks import (
+    UnsupportedAutoRigError,
+    run_mesh_process_task,
+    run_reconstruct_3d_task,
+    run_rig_inspect_task,
+)
 from visual_engine.workers.vision_tasks import run_segment_task, run_understand_task
 
 
@@ -55,6 +61,7 @@ class PrimaryImageWorker:
         sam2_provider: SAM2SegmentProvider | None = None,
         recon_provider: ZeroCost3DReconProvider | None = None,
         blender_provider: BlenderMeshProcessor | None = None,
+        rig_provider: BlenderRiggingInspector | None = None,
         allow_local_vision_fallback: bool = True,
     ):
         cfg = get_config()
@@ -70,6 +77,7 @@ class PrimaryImageWorker:
         self.sam2_provider = sam2_provider or SAM2SegmentProvider(sam2_dir=cfg.sam2_dir)
         self.recon_provider = recon_provider or ZeroCost3DReconProvider()
         self.blender_provider = blender_provider or BlenderMeshProcessor(blender_exe=cfg.blender_exe)
+        self.rig_provider = rig_provider or BlenderRiggingInspector(blender_exe=cfg.blender_exe)
         self.allow_local_vision_fallback = bool(allow_local_vision_fallback)
         self.gpu_mgr.register_unload_hook("comfyui_local", self.provider.unload_models)
 
@@ -616,6 +624,40 @@ class PrimaryImageWorker:
         finally:
             shutil.rmtree(out_tmp, ignore_errors=True)
 
+    def _execute_rig_inspect_job(self, job_id: str, payload: dict, _prog) -> dict:
+        t0 = time.monotonic()
+        try:
+            src_path = self._resolve_source_path(payload, "source_asset_id")
+            if not src_path or not src_path.is_file():
+                raise FileNotFoundError("rig_inspect job requires a valid source_asset_id or source_path.")
+            summary = run_rig_inspect_task(
+                src_path,
+                payload,
+                on_progress=_prog,
+                rig_provider=self.rig_provider,
+            )
+            dur_ms = int((time.monotonic() - t0) * 1000)
+            summary["node_id"] = self.node_id
+            summary["duration_ms"] = dur_ms
+            summary["vram_peak_mb"] = 0
+            self.broker.complete_job(
+                job_id,
+                self.node_id,
+                summary,
+                model_id="blender-rigify-inspector",
+                provider_type="blender_headless",
+                profile_used="balanced",
+                vram_peak_mb=0,
+                duration_ms=dur_ms,
+            )
+            return summary
+        except UnsupportedAutoRigError as exc:
+            self.broker.fail_job(job_id, self.node_id, exc.error_code, str(exc), model_id="blender-rigify-inspector")
+            raise
+        except Exception as exc:
+            self.broker.fail_job(job_id, self.node_id, "RIG_INSPECT_ERROR", str(exc), model_id="blender-rigify-inspector")
+            raise
+
     def execute_job(self, job: dict) -> dict:
         job_id = job["job_id"]
         task_type = job["task_type"]
@@ -632,6 +674,8 @@ class PrimaryImageWorker:
             return self._execute_reconstruct_3d_job(job_id, payload, _prog)
         if task_type == "mesh_process":
             return self._execute_mesh_process_job(job_id, payload, _prog)
+        if task_type == "rig_inspect":
+            return self._execute_rig_inspect_job(job_id, payload, _prog)
 
         out_tmp = Path(tempfile.mkdtemp(prefix="pai_comfy_"))
         try:

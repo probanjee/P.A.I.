@@ -55,6 +55,7 @@ TASK_PERMISSION_MAP: dict[str, str] = {
     "segment": VISUAL_SEGMENT,
     "reconstruct_3d": VISUAL_RECONSTRUCT,
     "mesh_process": VISUAL_RECONSTRUCT,
+    "rig_inspect": VISUAL_RIG,
     "rig": VISUAL_RIG,
     "export": VISUAL_EXPORT,
     "delete": VISUAL_DELETE,
@@ -235,6 +236,35 @@ class MeshProcessBody(BaseModel):
     operations: list[str] = Field(default_factory=lambda: ["validate", "normalize", "separate_islands"])
     export_formats: list[str] = Field(default_factory=lambda: ["glb", "obj", "stl"])
     target_faces: int | None = None
+    explode_factor: float = 0.0
+    target_node_id: str | None = None
+
+
+class MeshExplodeBody(BaseModel):
+    source_asset_id: str
+    explode_factor: float = 0.75
+    export_formats: list[str] = Field(default_factory=lambda: ["glb", "obj", "stl"])
+    target_faces: int | None = None
+    target_node_id: str | None = None
+
+
+class RigInspectBody(BaseModel):
+    source_asset_id: str
+    mode: str = "inspect"  # inspect | validate_rig | anatomical_overlay | auto_rig_static
+    anatomical_labels: list[str] = Field(default_factory=list)
+    target_node_id: str | None = None
+
+
+class OrchestrateBody(BaseModel):
+    request: str
+    source_asset_id: str | None = None
+    mask_asset_id: str | None = None
+    reference_asset_id: str | None = None
+    task_override: str | None = None
+    use_ollama: bool = True
+    style_intent: str = "auto"
+    explode_factor: float = 0.75
+    export_formats: list[str] = Field(default_factory=lambda: ["glb", "obj", "stl"])
     target_node_id: str | None = None
 
 
@@ -958,11 +988,74 @@ def create_visual_router(
                 "has_rigging": bool(meta.get("has_rigging", False)),
                 "has_semantic_decomposition": bool(meta.get("has_semantic_decomposition", False)),
                 "decomposition_method": meta.get("decomposition_method", "geometric_connected_islands_only"),
+                "bones": meta.get("bones", []),
                 "hierarchy": meta.get("hierarchy", []),
                 "validation": meta.get("validation", {}),
                 "relations": hist,
             }
         )
+
+    @router.post("/api/visual/3d/explode")
+    async def explode_mesh_ep(req: Request):
+        body = MeshExplodeBody.model_validate(await req.json())
+        payload = body.model_dump()
+        payload["operations"] = ["validate", "normalize", "separate_islands", "explode_islands"]
+        return _enqueue_visual_task(
+            req,
+            task_type="mesh_process",
+            perm=VISUAL_RECONSTRUCT,
+            payload=payload,
+            target_node_id=body.target_node_id,
+            provider_id="blender_headless",
+            endpoint_url=None,
+            raw_prompt=f"blender exploded view (factor={body.explode_factor})",
+            style_intent="natural",
+            resource_profile="balanced",
+        )
+
+    @router.post("/api/visual/3d/rig-inspect")
+    async def rig_inspect_ep(req: Request):
+        body = RigInspectBody.model_validate(await req.json())
+        return _enqueue_visual_task(
+            req,
+            task_type="rig_inspect",
+            perm=VISUAL_RIG,
+            payload=body.model_dump(),
+            target_node_id=body.target_node_id,
+            provider_id="blender_rigging_inspector",
+            endpoint_url=None,
+            raw_prompt=f"blender rigify inspect ({body.mode})",
+            style_intent="natural",
+            resource_profile="balanced",
+        )
+
+    @router.post("/api/visual/orchestrate")
+    async def orchestrate_visual_ep(req: Request):
+        from visual_engine.orchestrator import VisualIntelligenceOrchestrator
+
+        _require_user(req)
+        body = OrchestrateBody.model_validate(await req.json())
+        sec_mgr = security_manager_fn() if security_manager_fn else None
+        orch = VisualIntelligenceOrchestrator(broker=active_broker, node_id=cfg.node_id)
+        try:
+            res = orch.submit(
+                body.request,
+                security_manager=sec_mgr,
+                source_asset_id=body.source_asset_id,
+                mask_asset_id=body.mask_asset_id,
+                reference_asset_id=body.reference_asset_id,
+                task_override=body.task_override,
+                use_ollama=body.use_ollama,
+                style_intent=body.style_intent,
+                explode_factor=body.explode_factor,
+                export_formats=body.export_formats,
+                target_node_id=body.target_node_id,
+            )
+            return JSONResponse(res)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ── Interactive Three.js Visual Workspace (Offline Zero-CDN) ──────────
 

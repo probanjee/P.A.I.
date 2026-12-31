@@ -29,7 +29,11 @@ from visual_engine.config import (
 )
 from visual_engine.hardware import GpuExecutionManager, HardwareProbe, ResourceProfile
 from visual_engine.nodes.auth import sign_node_request
-from visual_engine.workers.mesh_tasks import run_mesh_process_task, run_reconstruct_3d_task
+from visual_engine.workers.mesh_tasks import (
+    run_mesh_process_task,
+    run_reconstruct_3d_task,
+    run_rig_inspect_task,
+)
 from visual_engine.workers.vision_tasks import run_segment_task, run_understand_task
 
 DEFAULT_CAPABILITIES: tuple[str, ...] = ("vlm", "segment", "mesh_3d", "mesh_proc")
@@ -261,9 +265,10 @@ class SecondaryWorkerClient:
                             "preview_status": "preview_ready",
                             "format": fmt,
                             "model_id": "blender-headless",
-                            "has_rigging": False,
+                            "has_rigging": bool(base_sum.get("has_rigging", False)),
                             "has_semantic_decomposition": False,
                             "decomposition_method": base_sum.get("decomposition_method"),
+                            "bones": base_sum.get("bones", []),
                             "hierarchy": base_sum.get("hierarchy", []),
                             "validation": base_sum.get("validation", {}),
                         },
@@ -280,10 +285,27 @@ class SecondaryWorkerClient:
                 local_in.unlink(missing_ok=True)
                 shutil.rmtree(out_dir, ignore_errors=True)
 
+        def _handle_rig_inspect(job_payload: dict, report_progress, is_cancelled, prof_opts: dict) -> dict:
+            payload = dict(job_payload.get("input_payload") or {})
+            aid = (payload.get("source_asset_id") or payload.get("asset_id") or "").strip()
+            if not aid:
+                raise ValueError("rig_inspect job requires source_asset_id.")
+            local_in = self.download_asset(aid, f"{aid}_in.glb")
+            try:
+                res = run_rig_inspect_task(
+                    local_in,
+                    payload,
+                    on_progress=report_progress,
+                )
+                return {**res, "node_id": self.node_id}
+            finally:
+                local_in.unlink(missing_ok=True)
+
         self._handlers["understand"] = _handle_understand
         self._handlers["segment"] = _handle_segment
         self._handlers["reconstruct_3d"] = _handle_reconstruct_3d
         self._handlers["mesh_process"] = _handle_mesh_process
+        self._handlers["rig_inspect"] = _handle_rig_inspect
 
     def _post_signed(self, path: str, body: dict) -> httpx.Response:
         raw = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -522,10 +544,11 @@ class SecondaryWorkerClient:
                     },
                 )
         except Exception as exc:
+            err_code = "CANCELLED" if _is_cancelled() else (getattr(exc, "error_code", None) or "EXECUTION_ERROR")
             self._post_signed(
                 f"/api/nodes/{self.node_id}/jobs/{job_id}/fail",
                 {
-                    "error_code": "CANCELLED" if _is_cancelled() else "EXECUTION_ERROR",
+                    "error_code": err_code,
                     "error_message": str(exc),
                 },
             )

@@ -19,7 +19,9 @@ from visual_engine.providers.base import (
 
 _BLENDER_WORKER_SCRIPT = r"""
 import json
-import sys
+import math
+import subprocess
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -37,6 +39,7 @@ out_dir.mkdir(parents=True, exist_ok=True)
 ops = [str(x).lower() for x in (spec.get("operations") or [])]
 export_formats = [str(x).lower().lstrip(".") for x in (spec.get("export_formats") or ["glb"])]
 target_faces = spec.get("target_faces")
+explode_factor = float(spec.get("explode_factor") or 0.0)
 run_tag = spec["run_tag"]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -125,7 +128,7 @@ if target_faces and int(target_faces) > 0:
             mod.ratio = ratio
             bpy.ops.object.modifier_apply(modifier=mod.name)
 
-if "separate_islands" in ops:
+if "separate_islands" in ops or "explode_islands" in ops or explode_factor > 0.0:
     for o in list(mesh_objs):
         bm_chk = bmesh.new()
         bm_chk.from_mesh(o.data)
@@ -140,6 +143,27 @@ if "separate_islands" in ops:
             except Exception:
                 pass
     mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH" and len(o.data.polygons) > 0]
+
+explode_offsets = {}
+exploded_applied = False
+if ("explode_islands" in ops or explode_factor > 0.0) and explode_factor > 0.0 and len(mesh_objs) > 1:
+    centers = []
+    for o in mesh_objs:
+        mw = o.matrix_world
+        pts = [mw @ Vector(c) for c in o.bound_box]
+        oc = sum(pts, Vector((0.0, 0.0, 0.0))) / max(1, len(pts))
+        centers.append(oc)
+    global_center = sum(centers, Vector((0.0, 0.0, 0.0))) / max(1, len(centers))
+    for idx, (o, oc) in enumerate(zip(mesh_objs, centers)):
+        delta = oc - global_center
+        if delta.length < 1e-5:
+            ang = idx * 2.399963229728653
+            delta = Vector((math.cos(ang), math.sin(ang), 0.35))
+        shift = delta.normalized() * (0.45 * explode_factor)
+        o.location += shift
+        explode_offsets[o.name] = [round(float(shift.x), 4), round(float(shift.y), 4), round(float(shift.z), 4)]
+    bpy.context.view_layer.update()
+    exploded_applied = True
 
 # Ensure imported vertex-color GLBs (e.g. TripoSR) get a real PBR Principled BSDF material
 # referencing COLOR_0 so glTF exports carry visible base color shaders into Three.js.
@@ -223,6 +247,7 @@ for idx, o in enumerate(mesh_objs):
         "face_count": fc,
         "triangle_count": tc,
         "connected_islands": isl,
+        "explode_offset_m": explode_offsets.get(o.name, [0.0, 0.0, 0.0]),
         "bbox_dimensions_m": [
             round(float(omax.x - omin.x), 4),
             round(float(omax.y - omin.y), 4),
@@ -257,6 +282,17 @@ for fmt in export_formats:
     if out_file.is_file():
         output_paths[fmt] = str(out_file)
 
+armatures = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+bones = []
+for arm in armatures:
+    for b in arm.data.bones:
+        bones.append({
+            "armature": arm.name,
+            "name": b.name,
+            "parent": b.parent.name if b.parent else None,
+            "length": round(float(b.length), 4),
+        })
+
 validation = {
     "valid": total_verts > 0 and total_faces > 0,
     "mesh_object_count": len(mesh_objs),
@@ -270,7 +306,10 @@ validation = {
     "loose_vertices": loose_verts,
     "degenerate_faces": degenerate_faces,
     "watertight": bool(total_faces > 0 and non_manifold_edges == 0 and boundary_edges == 0),
-    "has_armature": any(o.type == "ARMATURE" for o in bpy.context.scene.objects),
+    "has_armature": len(armatures) > 0,
+    "bone_count": len(bones),
+    "explode_factor": round(float(explode_factor), 4),
+    "exploded_applied": exploded_applied,
     "bbox_min_m": [round(float(world_min.x), 4), round(float(world_min.y), 4), round(float(world_min.z), 4)],
     "bbox_max_m": [round(float(world_max.x), 4), round(float(world_max.y), 4), round(float(world_max.z), 4)],
     "dimensions_m": [
@@ -285,7 +324,8 @@ print("BLENDER_JSON:" + json.dumps({
     "output_paths": output_paths,
     "hierarchy": hierarchy,
     "validation": validation,
-    "is_rigged": False,
+    "bones": bones,
+    "is_rigged": bool(len(armatures) > 0 and len(bones) > 0),
     "decomposition_method": "geometric_connected_islands_only",
 }))
 """
@@ -352,6 +392,7 @@ class BlenderMeshProcessor(MeshProcessorProvider):
                 "operations": list(req.operations or []),
                 "export_formats": list(req.export_formats or ["glb"]),
                 "target_faces": req.target_faces,
+                "explode_factor": float(getattr(req, "explode_factor", 0.0) or 0.0),
                 "run_tag": run_tag,
             }),
             encoding="utf-8",
@@ -396,10 +437,13 @@ class BlenderMeshProcessor(MeshProcessorProvider):
             on_progress(100.0, "completed", "Blender mesh validation & export complete")
 
         out_paths = {k: Path(v) for k, v in (payload.get("output_paths") or {}).items()}
+        val = dict(payload.get("validation") or {})
         return MeshProcessResult(
             output_paths=out_paths,
             hierarchy=list(payload.get("hierarchy") or []),
-            validation=dict(payload.get("validation") or {}),
-            is_rigged=False,
+            validation=val,
+            is_rigged=bool(payload.get("is_rigged", False)),
             decomposition_method=str(payload.get("decomposition_method") or "geometric_connected_islands_only"),
+            bones=list(payload.get("bones") or []),
+            metadata={"explode_factor": val.get("explode_factor", 0.0), "exploded_applied": val.get("exploded_applied", False)},
         )
