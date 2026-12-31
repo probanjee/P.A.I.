@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>P.A.I. Visual Workspace — Futuristic Update & 3D Studio</title>
+  <title>P.A.I. Visual Workspace — Interactive AI & 3D Studio</title>
   <script type="importmap">
     {
       "imports": {
@@ -24,6 +24,7 @@
       --accent-2: #2dd4bf;
       --warn: #f59e0b;
       --ok: #22c55e;
+      --err: #ef4444;
     }
     * { box-sizing: border-box; }
     body {
@@ -40,63 +41,77 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 10px 16px;
+      gap: 10px;
+      padding: 8px 14px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
     .badge {
       font-size: 11px; padding: 3px 8px; border-radius: 999px;
       background: #1d283a; border: 1px solid var(--border); color: var(--accent-2);
     }
     .badge.warn { color: var(--warn); }
-    .auth-bar { display: flex; gap: 8px; align-items: center; }
+    .badge.ok { color: var(--ok); }
+    .auth-bar, .orch-bar { display: flex; gap: 6px; align-items: center; }
+    .orch-bar { flex: 1; max-width: 520px; }
     input, textarea, select {
       background: #0d1119; color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 100%;
+      border-radius: 6px; padding: 6px 9px; font-size: 12px; width: 100%;
     }
     button {
       background: var(--accent); color: #fff; border: none; border-radius: 6px;
-      padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+      padding: 6px 10px; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
     button.secondary { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+    button.active { background: var(--accent-2); color: #091018; border-color: var(--accent-2); }
+    button.danger { background: #3b171b; border: 1px solid var(--err); color: #fecaca; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 310px 1fr 310px;
+      grid-template-columns: 325px 1fr 325px;
       min-height: 0;
     }
     aside, section.center {
       display: flex; flex-direction: column; min-height: 0; overflow-y: auto;
-      padding: 12px; gap: 12px;
+      padding: 10px; gap: 10px;
     }
     aside { background: var(--panel); border-right: 1px solid var(--border); }
     aside.right { border-right: none; border-left: 1px solid var(--border); }
     .card {
       background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-      padding: 10px; display: flex; flex-direction: column; gap: 8px;
+      padding: 9px; display: flex; flex-direction: column; gap: 7px;
     }
-    .card h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .card h3 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .row { display: flex; gap: 6px; align-items: center; }
+    .wrap { flex-wrap: wrap; }
     .viewport-wrap {
       flex: 1; min-height: 360px; position: relative; background: #080b10;
       border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
       display: flex; align-items: center; justify-content: center;
     }
     #canvas3d { width: 100%; height: 100%; display: block; }
-    #imgPreview { max-width: 100%; max-height: 100%; object-fit: contain; display: none; }
+    #stage2d {
+      position: relative; max-width: 100%; max-height: 100%; display: none;
+      align-items: center; justify-content: center;
+    }
+    #imgPreview { max-width: 100%; max-height: 100%; object-fit: contain; display: block; user-select: none; }
+    #maskCanvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; cursor: crosshair;
+    }
     .tabs { display: flex; gap: 6px; }
     .tab-btn.active { background: var(--accent); color: #fff; }
     .list-item {
-      padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
-      background: #101520; font-size: 12px; cursor: pointer; display: flex;
+      padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: #101520; font-size: 11px; cursor: pointer; display: flex;
       justify-content: space-between; align-items: center; gap: 6px;
     }
     .list-item:hover { border-color: var(--accent); }
     .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); }
-    #logBox { max-height: 130px; overflow-y: auto; white-space: pre-wrap; font-size: 11px; }
+    #logBox { max-height: 115px; overflow-y: auto; white-space: pre-wrap; font-size: 11px; }
   </style>
 </head>
 <body>
@@ -107,8 +122,12 @@
       <span id="zeroCostBadge" class="badge">ZERO_COST_MODE</span>
       <span id="vramBadge" class="badge">VRAM: Not Pooled</span>
     </div>
+    <div class="orch-bar">
+      <input id="orchInput" placeholder="Natural language command (e.g. 'describe last photo', 'make 3D glb', 'explode islands')..." />
+      <button id="orchBtn">Ask P.A.I. Visual</button>
+    </div>
     <div class="auth-bar">
-      <input id="pinInput" type="password" placeholder="Session PIN" style="width:120px" />
+      <input id="pinInput" type="password" placeholder="Session PIN" style="width:110px" />
       <button id="loginBtn">Unlock</button>
       <span id="authStatus" class="mono">Locked</span>
     </div>
@@ -117,8 +136,8 @@
   <main>
     <aside>
       <div class="card">
-        <h3>1. Image Generation (SDXL 1.0)</h3>
-        <textarea id="promptInput" rows="3" placeholder="Describe subject cleanly (natural, product, photo, sketch...)"></textarea>
+        <h3>1. Image Generation & Editing (SDXL 1.0)</h3>
+        <textarea id="promptInput" rows="2" placeholder="Describe subject cleanly (photorealistic, studio, sketch, or explicit blueprint)..."></textarea>
         <div class="row">
           <select id="styleSelect">
             <option value="auto">Style: Auto (User Intent)</option>
@@ -128,27 +147,54 @@
             <option value="technical_hologram">Technical Blueprint / Hologram</option>
           </select>
         </div>
-        <div class="row">
-          <button id="genBtn">Generate Image</button>
+        <div class="row wrap">
+          <button id="genBtn">Generate</button>
+          <button id="editImgBtn" class="secondary">Refine (img2img)</button>
           <button id="removeBgBtn" class="secondary">Remove BG</button>
+          <button id="upscaleBtn" class="secondary">Upscale 4x</button>
+        </div>
+        <label class="row mono">
+          <span style="min-width:95px;">Edit Denoise: <span id="denoiseVal">0.55</span></span>
+          <input id="denoiseSlider" type="range" min="15" max="95" value="55" />
+        </label>
+        <div class="row">
+          <input id="uploadInput" type="file" accept="image/*,.glb,.obj,.stl" />
         </div>
       </div>
 
       <div class="card">
-        <h3>2. Vision & 2D Segmentation</h3>
+        <h3>2. Vision, Brush Inpaint & SAM 2.1</h3>
         <input id="questionInput" value="Describe visible objects, materials, and colors." />
-        <div class="row">
+        <div class="row wrap">
           <button id="understandBtn">Analyze (Qwen2.5-VL)</button>
-          <button id="segmentBtn" class="secondary">Segment (SAM 2.1)</button>
+          <button id="segmentBtn" class="secondary">Auto SAM 2.1</button>
+        </div>
+        <div class="row wrap">
+          <button id="modeViewBtn" class="secondary active">View</button>
+          <button id="modeBrushBtn" class="secondary">Inpaint Brush</button>
+          <button id="modePointBtn" class="secondary">SAM Point</button>
+          <button id="modeBoxBtn" class="secondary">SAM Box</button>
+          <button id="clearMaskBtn" class="secondary">Clear</button>
+        </div>
+        <div class="row wrap">
+          <button id="inpaintBtn">Inpaint Masked</button>
+          <button id="promptSegmentBtn" class="secondary">Segment Prompted</button>
         </div>
         <div id="vlmOut" class="mono">No vision output yet.</div>
       </div>
 
       <div class="card">
-        <h3>3. Image-to-3D (TripoSR / SF3D)</h3>
-        <div class="row">
-          <button id="recon3dBtn">Reconstruct 3D Mesh</button>
+        <h3>3. Image-to-3D & Explode (TripoSR / Blender)</h3>
+        <div class="row wrap">
+          <button id="recon3dBtn">Reconstruct 3D</button>
           <button id="exportGlbBtn" class="secondary">Export GLB/OBJ/STL</button>
+        </div>
+        <label class="row mono">
+          <span style="min-width:100px;">Explode: <span id="explodeVal">0%</span></span>
+          <input id="explodeSlider" type="range" min="0" max="200" value="0" />
+        </label>
+        <div class="row wrap">
+          <button id="exportExplodeBtn" class="secondary">Export Exploded GLB</button>
         </div>
         <div class="mono">Active asset ID: <span id="activeAssetLabel">none</span></div>
       </div>
@@ -156,25 +202,29 @@
       <div class="card">
         <h3>Asset History</h3>
         <button id="refreshAssetsBtn" class="secondary">Refresh Assets</button>
-        <div id="assetList" style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto;"></div>
+        <div id="assetList" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;"></div>
       </div>
     </aside>
 
     <section class="center">
-      <div class="row" style="justify-content:space-between;">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;">
         <div class="tabs">
           <button id="tab3dBtn" class="tab-btn active">Interactive 3D Viewport</button>
-          <button id="tab2dBtn" class="tab-btn secondary">2D Image / Mask</button>
+          <button id="tab2dBtn" class="tab-btn secondary">2D Image / Mask Canvas</button>
         </div>
-        <div class="row">
+        <div class="row wrap">
           <button id="wireframeBtn" class="secondary">Wireframe</button>
           <button id="autorotateBtn" class="secondary">Auto-Rotate</button>
+          <button id="toggleSkeletonBtn" class="secondary">Bones</button>
           <button id="resetCamBtn" class="secondary">Reset Camera</button>
         </div>
       </div>
       <div class="viewport-wrap">
         <canvas id="canvas3d"></canvas>
-        <img id="imgPreview" alt="Selected visual asset preview" />
+        <div id="stage2d">
+          <img id="imgPreview" alt="Selected visual asset preview" />
+          <canvas id="maskCanvas"></canvas>
+        </div>
       </div>
       <div class="card">
         <h3>Live Engine Events & Progress</h3>
@@ -189,12 +239,23 @@
       </div>
 
       <div class="card">
-        <h3>3D Mesh Hierarchy</h3>
-        <div class="row">
-          <span class="badge warn" id="rigBadge">Rigged: No</span>
+        <h3>Jobs & Cancellation</h3>
+        <button id="refreshJobsBtn" class="secondary">Refresh Jobs</button>
+        <div id="jobList" style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;"></div>
+      </div>
+
+      <div class="card">
+        <h3>3D Mesh Hierarchy & Skeleton</h3>
+        <div class="row wrap">
+          <span class="badge warn" id="rigBadge">No Armature</span>
           <span class="badge" id="decompBadge">Islands Only</span>
         </div>
-        <div id="hierarchyList" style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;"></div>
+        <div class="row wrap">
+          <button id="rigInspectBtn" class="secondary">Inspect Rigify/Bones</button>
+          <button id="testAutoRigBtn" class="secondary">Auto-Rig Gate</button>
+        </div>
+        <div id="hierarchyList" style="display:flex;flex-direction:column;gap:4px;max-height:175px;overflow-y:auto;"></div>
+        <div id="boneList" class="mono" style="max-height:95px;overflow-y:auto;">Bones: none</div>
       </div>
 
       <div class="card">
@@ -204,7 +265,7 @@
 
       <div class="card">
         <h3>Exports</h3>
-        <div id="exportLinks" class="row" style="flex-wrap:wrap;"></div>
+        <div id="exportLinks" class="row wrap"></div>
       </div>
     </aside>
   </main>

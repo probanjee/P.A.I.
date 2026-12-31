@@ -99,6 +99,23 @@ class PrimaryImageWorker:
         if self.provider.health().get("ok"):
             return True
 
+        # Wait briefly before spawning if ComfyUI already binds 8188 (e.g. during GC/model unload).
+        import socket
+
+        def _port_open(host: str = "127.0.0.1", port: int = 8188) -> bool:
+            try:
+                with socket.create_connection((host, port), timeout=1.0):
+                    return True
+            except OSError:
+                return False
+
+        if _port_open():
+            busy_deadline = time.monotonic() + min(15.0, float(timeout_s))
+            while time.monotonic() < busy_deadline:
+                if self.provider.health().get("ok"):
+                    return True
+                time.sleep(0.75)
+
         comfy_py = self.cfg.comfyui_dir / ".venv" / "Scripts" / "python.exe"
         main_py = self.cfg.comfyui_dir / "main.py"
         if not comfy_py.is_file() or not main_py.is_file():
@@ -485,9 +502,10 @@ class PrimaryImageWorker:
                     "preview_status": "preview_ready",
                     "format": fmt,
                     "model_id": model_id,
-                    "has_rigging": False,
+                    "has_rigging": bool(base_summary.get("has_rigging", False)),
                     "has_semantic_decomposition": False,
                     "decomposition_method": base_summary.get("decomposition_method", "geometric_connected_islands_only"),
+                    "bones": list(base_summary.get("bones") or []),
                     "hierarchy": base_summary.get("hierarchy", []),
                     "validation": base_summary.get("validation", {}),
                 },

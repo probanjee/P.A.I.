@@ -2466,7 +2466,7 @@ class PaiLive:
                 if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
                     args["file_path"] = self.ui.current_file
                 _ctx = {"player": self.ui, "speak": self.speak,
-                        "response": None, "session_memory": None}
+                        "response": None, "session_memory": None, "security_manager": self._security}
                 return str(self._action_registry.run(name, args, _ctx) or "Done.")
             if self._plugin_registry.has(name):
                 self._play_task_sfx(name, args)
@@ -2666,7 +2666,7 @@ class PaiLive:
                 if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
                     args["file_path"] = self.ui.current_file
                 _ctx = {"player": self.ui, "speak": self.speak,
-                        "response": None, "session_memory": None}
+                        "response": None, "session_memory": None, "security_manager": self._security}
                 r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
                 # web_search: route news to Interactive Live Intel Dashboard (no links!),

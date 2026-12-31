@@ -88,8 +88,10 @@ class VisualIntelligenceOrchestrator:
         mask_asset_id: str | None = None,
     ) -> str:
         low = (request_text or "").lower()
-        if any(k in low for k in ("rig ", "auto rig", "auto-rig", "skeleton", "armature", "rigify", "bones")):
-            return "auto_rig" if ("auto" in low or "add bone" in low or "generate skeleton" in low) else "rig_inspect"
+        if re.search(r"\b(rig|auto[- ]?rig|rigging|skeleton|armature|rigify|bones)\b", low):
+            if any(k in low for k in ("auto", "add bone", "generate skeleton", "rig my", "rig this")):
+                return "auto_rig"
+            return "rig_inspect"
         if any(k in low for k in ("explode", "exploded view", "separate islands", "separate components")):
             return "mesh_explode"
         if any(k in low for k in ("3d", "reconstruct", "glb", "triposr", "sf3d", "turn into mesh")):

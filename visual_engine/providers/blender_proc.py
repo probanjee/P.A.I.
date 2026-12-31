@@ -20,8 +20,7 @@ from visual_engine.providers.base import (
 _BLENDER_WORKER_SCRIPT = r"""
 import json
 import math
-import subprocess
-import uuid
+import sys
 from collections import deque
 from pathlib import Path
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import artifact_registry
-from core.holo_3d_viewer import generate_holo_image
+from core.holo_3d_viewer import generate_holo_image, get_visual_workspace_url
 
 
 def holo_studio(
@@ -17,6 +17,12 @@ def holo_studio(
     action = str(params.get("action") or "generate").strip().lower()
     prompt = str(params.get("prompt") or "").strip()
     source = str(params.get("source") or "").strip()
+
+    if action == "open_workspace":
+        import webbrowser
+        url = get_visual_workspace_url()
+        webbrowser.open(url)
+        return f"Opened Web Visual Workspace at {url}"
 
     if action == "close":
         if player and hasattr(player, "close_holo_studio"):
@@ -87,7 +93,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "enum": ["generate", "open", "transform", "gestures", "close"],
+                "enum": ["generate", "open", "open_workspace", "transform", "gestures", "close"],
                 "description": "Operation to perform in the Visual Studio.",
             },
             "prompt": {

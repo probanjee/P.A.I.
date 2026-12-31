@@ -33,6 +33,7 @@ NORMAL_USER_TOOLS: frozenset[str] = frozenset({
     "close_camera",
     "recall_memory",
     "holo_studio",
+    "visual_intelligence",
     "autonomous_think",
 })
 

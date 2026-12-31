@@ -56,6 +56,7 @@ if (-not (Test-Path (Join-Path $BlenderDir "blender.exe"))) {
     Copy-Item -Path (Join-Path $inner.FullName "*") -Destination $BlenderDir -Recurse -Force
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpEx, $blZip
 }
+& (Join-Path $BlenderDir "blender.exe") --background --factory-startup --python-expr "import bpy; bpy.ops.preferences.addon_enable(module='rigify'); print('LENOVO_RIGIFY_OK=', 'rigify' in bpy.context.preferences.addons)"
 if (-not (Test-Path (Join-Path $TripoSrRepo "tsr\system.py"))) {
     git clone --depth 1 https://github.com/VAST-AI-Research/TripoSR.git $TripoSrRepo
 }

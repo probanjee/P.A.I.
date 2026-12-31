@@ -78,6 +78,13 @@ def _ensure_hand_model(logger: Callable[[str], None] = print) -> Path:
     return _HAND_MODEL_PATH
 
 
+def get_visual_workspace_url() -> str:
+    """Return local FastAPI Visual Workspace URL (/visual) without exposing credentials."""
+    cert = _BASE_DIR / "config" / "certs" / "pai.crt"
+    proto = "https" if cert.is_file() else "http"
+    return f"{proto}://127.0.0.1:8000/visual"
+
+
 def _sanitize_slug(prompt: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9]+", "_", (prompt or "hologram").strip()).strip("_").lower()
     return s[:36] or "hologram"
@@ -698,6 +705,10 @@ class HoloImageStudioWidget(HoloFloatWidget):
         rev_btn = _btn("EXPLORER")
         rev_btn.clicked.connect(self._reveal_current)
         ctrl.addWidget(rev_btn)
+
+        web_btn = _btn("WEB 3D STUDIO")
+        web_btn.clicked.connect(self._open_web_workspace)
+        ctrl.addWidget(web_btn)
         bl.addLayout(ctrl)
 
         self._status_lbl = QLabel("Mouse drag rotates · scroll zooms · Hand Gestures tracks palm, pinch & splay.")
@@ -758,6 +769,13 @@ class HoloImageStudioWidget(HoloFloatWidget):
         ok, msg = artifact_registry.open_in_explorer(target)
         self._status_lbl.setText(msg)
         self._logger_cb(f"SYS: {msg}" if ok else f"ERR: {msg}")
+
+    def _open_web_workspace(self) -> None:
+        import webbrowser
+        url = get_visual_workspace_url()
+        webbrowser.open(url)
+        self._status_lbl.setText(f"Opened Web Visual Workspace: {url}")
+        self._logger_cb(f"SYS: Opened {url}")
 
     def toggle_gestures(self) -> None:
         self.set_gestures(not self._gesture_running)
