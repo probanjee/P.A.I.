@@ -27,6 +27,8 @@ def tactical_advisor(
             _, rep = eng.record_telemetry(persist_pg=True)
         else:
             rep = eng.anomaly.assess_latest()
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("tactical")
         return (
             f"[{rep.status}] {rep.summary} "
             f"(samples={rep.sample_count}/{rep.min_required})"
@@ -86,6 +88,8 @@ def tactical_advisor(
 
     # default: briefing
     br = eng.generate_briefing(security_mode=sec_mode, persist_pg=False)
+    if player and hasattr(player, "open_sovereign_deck"):
+        player.open_sovereign_deck("tactical")
     lines = [f"Tactical Briefing [status={br['status']}]: {br['summary']}"]
     for rec in br["recommendations"][:5]:
         lines.append(f"- [{rec['priority']}] ({rec['category']}) {rec['detail']}")

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import artifact_registry
-from core.holo_3d_viewer import generate_holo_image, get_visual_workspace_url
+from core.holo_3d_viewer import generate_holo_image
 
 
 def holo_studio(
@@ -19,10 +19,9 @@ def holo_studio(
     source = str(params.get("source") or "").strip()
 
     if action == "open_workspace":
-        import webbrowser
-        url = get_visual_workspace_url()
-        webbrowser.open(url)
-        return f"Opened Web Visual Workspace at {url}"
+        if player and hasattr(player, "open_holo_studio"):
+            player.open_holo_studio()
+        return "Opened P.A.I.'s native 3D Holographic Studio widget."
 
     if action == "close":
         if player and hasattr(player, "close_holo_studio"):

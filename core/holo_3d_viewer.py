@@ -15,6 +15,7 @@ import json
 import math
 import platform
 import re
+import struct
 import threading
 import urllib.request
 from datetime import datetime
@@ -25,6 +26,7 @@ import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF, QRadialGradient
 from PyQt6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -297,6 +299,150 @@ def generate_holo_image(
     return Path(resolved), model_used
 
 
+def _decimate_triangles(tris: np.ndarray, groups: np.ndarray, max_tris: int = 1600) -> tuple[np.ndarray, np.ndarray]:
+    if len(tris) <= max_tris:
+        return tris, groups
+    idx = np.linspace(0, len(tris) - 1, max_tris, dtype=int)
+    return tris[idx], groups[idx]
+
+
+def load_3d_mesh_arrays(path: str | Path, max_tris: int = 1600) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Parse .obj, .stl (ASCII/binary), or .glb in pure Python -> normalized (tris, centroids, group_ids, raw_count)."""
+    p = Path(path)
+    ext = p.suffix.lower()
+    raw_tris: list[np.ndarray] = []
+    raw_groups: list[int] = []
+
+    if ext == ".obj":
+        verts: list[tuple[float, float, float]] = []
+        gid = 0
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith(("o ", "g ")):
+                gid += 1
+            elif s.startswith("v "):
+                parts = s.split()
+                if len(parts) >= 4:
+                    verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            elif s.startswith("f "):
+                idxs = []
+                for tok in s.split()[1:]:
+                    vi = int(tok.split("/")[0])
+                    idxs.append(vi - 1 if vi > 0 else len(verts) + vi)
+                for k in range(1, len(idxs) - 1):
+                    v0, v1, v2 = verts[idxs[0]], verts[idxs[k]], verts[idxs[k + 1]]
+                    raw_tris.append(np.asarray([v0, v1, v2], dtype=np.float32))
+                    raw_groups.append(gid)
+
+    elif ext == ".stl":
+        blob = p.read_bytes()
+        is_ascii = blob[:6].lower().startswith(b"solid") and b"facet normal" in blob[:2048].lower()
+        if is_ascii:
+            cur_v: list[tuple[float, float, float]] = []
+            for line in blob.decode("utf-8", errors="replace").splitlines():
+                ls = line.strip()
+                if ls.lower().startswith("vertex "):
+                    pts = ls.split()
+                    if len(pts) >= 4:
+                        cur_v.append((float(pts[1]), float(pts[2]), float(pts[3])))
+                        if len(cur_v) == 3:
+                            raw_tris.append(np.asarray(cur_v, dtype=np.float32))
+                            raw_groups.append(0)
+                            cur_v = []
+        elif len(blob) >= 84:
+            n_tri = struct.unpack_from("<I", blob, 80)[0]
+            max_fit = min(n_tri, (len(blob) - 84) // 50)
+            for ti in range(max_fit):
+                off = 84 + ti * 50 + 12
+                coords = struct.unpack_from("<9f", blob, off)
+                raw_tris.append(np.asarray([coords[0:3], coords[3:6], coords[6:9]], dtype=np.float32))
+                raw_groups.append(0)
+
+    elif ext == ".glb":
+        blob = p.read_bytes()
+        if len(blob) < 20 or blob[:4] != b"glTF":
+            raise ValueError(f"Invalid GLB header: {p}")
+        pos = 12
+        gltf_json: dict = {}
+        bin_chunk = b""
+        while pos + 8 <= len(blob):
+            c_len, c_type = struct.unpack_from("<II", blob, pos)
+            c_data = blob[pos + 8: pos + 8 + c_len]
+            if c_type == 0x4E4F534A:
+                gltf_json = json.loads(c_data.decode("utf-8", errors="replace"))
+            elif c_type == 0x004E4942:
+                bin_chunk = c_data
+            pos += 8 + c_len
+
+        accessors = gltf_json.get("accessors") or []
+        views = gltf_json.get("bufferViews") or []
+
+        def _read_acc(acc_idx: int) -> np.ndarray:
+            acc = accessors[acc_idx]
+            bv = views[acc["bufferView"]]
+            comp = int(acc["componentType"])
+            cnt = int(acc["count"])
+            atype = str(acc.get("type") or "SCALAR")
+            num_comp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[atype]
+            dtype_map = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+            dt = np.dtype(dtype_map[comp]).newbyteorder("<")
+            stride = int(bv.get("byteStride") or (dt.itemsize * num_comp))
+            base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+            if stride == dt.itemsize * num_comp:
+                arr = np.frombuffer(bin_chunk, dtype=dt, count=cnt * num_comp, offset=base)
+                return arr.reshape((cnt, num_comp)) if num_comp > 1 else arr
+            out = np.zeros((cnt, num_comp), dtype=dt)
+            for idx_r in range(cnt):
+                out[idx_r] = np.frombuffer(bin_chunk, dtype=dt, count=num_comp, offset=base + idx_r * stride)
+            return out if num_comp > 1 else out.ravel()
+
+        gid = 0
+        for mesh in (gltf_json.get("meshes") or []):
+            for prim in (mesh.get("primitives") or []):
+                attrs = prim.get("attributes") or {}
+                if "POSITION" not in attrs:
+                    continue
+                pos_arr = _read_acc(int(attrs["POSITION"])).astype(np.float32)
+                if "indices" in prim and prim["indices"] is not None:
+                    ind = _read_acc(int(prim["indices"])).astype(np.int64).ravel()
+                    n_t = len(ind) // 3
+                    tris_p = pos_arr[ind[:n_t * 3].reshape((n_t, 3))]
+                else:
+                    n_t = len(pos_arr) // 3
+                    tris_p = pos_arr[:n_t * 3].reshape((n_t, 3, 3))
+                if len(tris_p) > 0:
+                    raw_tris.append(tris_p)
+                    raw_groups.extend([gid] * len(tris_p))
+                    gid += 1
+
+    if not raw_tris:
+        raise ValueError(f"No 3D triangles parsed from '{p.name}'.")
+
+    tris_np = raw_tris[0] if isinstance(raw_tris[0], np.ndarray) and raw_tris[0].ndim == 3 and len(raw_tris) == 1 else (
+        np.concatenate(raw_tris, axis=0) if isinstance(raw_tris[0], np.ndarray) and raw_tris[0].ndim == 3 else np.stack(raw_tris, axis=0)
+    )
+    groups_np = np.asarray(raw_groups, dtype=np.int32)
+    raw_total = int(len(tris_np))
+    tris_np, groups_np = _decimate_triangles(tris_np, groups_np, max_tris=max_tris)
+
+    flat = tris_np.reshape((-1, 3))
+    b_min = flat.min(axis=0)
+    b_max = flat.max(axis=0)
+    center = 0.5 * (b_min + b_max)
+    span = float(max(1e-5, (b_max - b_min).max()))
+    tris_norm = ((tris_np - center) / (0.5 * span)).astype(np.float32)
+
+    group_centers = np.zeros((len(tris_norm), 3), dtype=np.float32)
+    for g in np.unique(groups_np):
+        mask = groups_np == g
+        gc = tris_norm[mask].reshape((-1, 3)).mean(axis=0)
+        nrm = float(np.linalg.norm(gc))
+        group_centers[mask] = (gc / nrm) if nrm > 1e-4 else np.asarray([0.0, 0.0, 0.0], dtype=np.float32)
+    return tris_norm, group_centers, groups_np, raw_total
+
+
 # ── True Volumetric 3D Extruded Mesh + Skeleton Separation Canvas ────────────
 
 class Holo3DCanvas(QWidget):
@@ -317,6 +463,10 @@ class Holo3DCanvas(QWidget):
         self._mesh_quads: list[tuple[int, int, int, int, QColor]] = []
         self._skel_edges: list[tuple[np.ndarray, np.ndarray]] = []
         self._cloud_pts: np.ndarray | None = None
+        self._tri_verts: np.ndarray | None = None     # (N, 3, 3) native 3D GLB/OBJ/STL
+        self._tri_offsets: np.ndarray | None = None   # (N, 3) component explode vectors
+        self._tri_groups: np.ndarray | None = None
+        self._tri_raw_count: int = 0
         self._image_path: Path | None = None
         self._hand_status = ""
         self._hand_pts: list[list[tuple[float, float]]] = []
@@ -451,6 +601,28 @@ class Holo3DCanvas(QWidget):
         else:
             self._cloud_pts = None
 
+        self._tri_verts = None
+        self._tri_offsets = None
+        self._tri_groups = None
+        self._tri_raw_count = 0
+        self._image_path = p
+        self.update()
+        return True
+
+    def load_mesh(self, path: str | Path) -> bool:
+        """Load real .glb / .obj / .stl geometry directly into the holographic PyQt6 canvas."""
+        p = Path(path)
+        if not p.is_file():
+            return False
+        tris, offsets, groups, raw_total = load_3d_mesh_arrays(p)
+        self._mesh_v = None
+        self._mesh_quads = []
+        self._skel_edges = []
+        self._cloud_pts = None
+        self._tri_verts = tris
+        self._tri_offsets = offsets
+        self._tri_groups = groups
+        self._tri_raw_count = raw_total
         self._image_path = p
         self.update()
         return True
@@ -522,11 +694,75 @@ class Holo3DCanvas(QWidget):
             d = self._project_pt(1.5, 1.15, float(g), cx, cy, scale)
             pt.drawLine(QPointF(c[0], c[1]), QPointF(d[0], d[1]))
 
+        if self._tri_verts is not None:
+            sep = self._explode * 0.85
+            cyaw, syaw = math.cos(self._yaw), math.sin(self._yaw)
+            cp, sp = math.cos(self._pitch), math.sin(self._pitch)
+            fov = 4.5
+            pts3 = self._tri_verts + (
+                (self._tri_offsets[:, None, :] * sep) if self._tri_offsets is not None else 0.0
+            )
+            x0 = pts3[:, :, 0]
+            y0 = -pts3[:, :, 1]  # flip Y so 3D up-axis sits upright on screen
+            z0 = pts3[:, :, 2]
+            x1 = x0 * cyaw + z0 * syaw
+            z1 = -x0 * syaw + z0 * cyaw
+            y2 = y0 * cp - z1 * sp
+            z2 = y0 * sp + z1 * cp
+            persp = fov / np.maximum(1.2, fov - z2)
+            sx = cx + x1 * scale * persp
+            sy = cy + y2 * scale * persp
+            z_avg = z2.mean(axis=1)
+            order = np.argsort(z_avg)
+
+            # Face normal brightness along view Z
+            e1x = sx[:, 1] - sx[:, 0]
+            e1y = sy[:, 1] - sy[:, 0]
+            e2x = sx[:, 2] - sx[:, 0]
+            e2y = sy[:, 2] - sy[:, 0]
+            cross_z = np.abs(e1x * e2y - e1y * e2x)
+            norm_scale = float(max(1.0, np.percentile(cross_z, 92))) if len(cross_z) else 1.0
+
+            base_q = QColor(p["PRI"])
+            acc_q = QColor(_STARK_GOLD if "_STARK_GOLD" in globals() else "#ffb347")
+            edge_pen = QPen(_rgba(p["WHITE"], 105), 0.7)
+            pt.setPen(edge_pen)
+            for ti in order:
+                shade = min(1.0, 0.25 + 0.75 * (float(cross_z[ti]) / norm_scale))
+                g_idx = int(self._tri_groups[ti]) if self._tri_groups is not None else 0
+                c_src = acc_q if (g_idx % 2 == 1) else base_q
+                fill = QColor(
+                    int(c_src.red() * shade),
+                    int(c_src.green() * shade),
+                    int(c_src.blue() * shade),
+                    int(95 + 115 * shade),
+                )
+                pt.setBrush(fill)
+                poly = QPolygonF([
+                    QPointF(float(sx[ti, 0]), float(sy[ti, 0])),
+                    QPointF(float(sx[ti, 1]), float(sy[ti, 1])),
+                    QPointF(float(sx[ti, 2]), float(sy[ti, 2])),
+                ])
+                pt.drawPolygon(poly)
+
+            if self._hand_pts:
+                ox, oy, ow, oh = W - 110, 10, 98, 72
+                pt.setBrush(_rgba(p["DARK"], 180))
+                pt.setPen(QPen(_rgba(p["GREEN"], 200), 1.0))
+                pt.drawRoundedRect(QRectF(ox, oy, ow, oh), 4, 4)
+            pt.setPen(_rgba(p["TEXT_MED"], 220))
+            pt.setFont(QFont("Consolas", 7))
+            st = f"3D MESH ({self._tri_raw_count} TRIS) | YAW {math.degrees(self._yaw) % 360:5.1f}°  ZOOM {self._zoom:.2f}x  SEP {self._explode:.0%}"
+            if self._hand_status:
+                st += f"  |  {self._hand_status}"
+            pt.drawText(QRectF(8, H - 18, W - 16, 16), Qt.AlignmentFlag.AlignLeft, st)
+            return
+
         if self._mesh_v is None or not self._mesh_quads:
             pt.setPen(_rgba(p["PRI"], 190))
             pt.setFont(QFont("Bahnschrift", 9, QFont.Weight.Bold))
             pt.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                        "Enter a prompt and click GENERATE 3D\nor click OPEN")
+                        "Enter a prompt and run Visual Engine\nor OPEN a 2D image / .glb / .obj / .stl mesh")
             return
 
         sep = self._explode * 0.95
@@ -668,7 +904,27 @@ class HoloImageStudioWidget(HoloFloatWidget):
             )
             return b
 
-        self._gen_btn = _btn("GENERATE 3D")
+        self._op_combo = QComboBox()
+        self._op_combo.setFixedHeight(26)
+        self._op_combo.setFont(QFont("Bahnschrift", 7, QFont.Weight.Bold))
+        self._op_combo.setStyleSheet(
+            "QComboBox { background: rgba(0, 22, 34, 185); color: #d4f2ff; "
+            "border: 1px solid #009dc8; border-radius: 2px; padding: 0 6px; }"
+        )
+        for label, mode_key in (
+            ("SDXL Generate", "text_to_image"),
+            ("Img2Img Edit", "image_to_image"),
+            ("BG Remove", "bg_remove"),
+            ("Upscale 4x", "upscale"),
+            ("Segment SAM2", "segment"),
+            ("Analyze Qwen-VL", "understand"),
+            ("2D -> 3D GLB", "reconstruct_3d"),
+            ("Procedural Tech", "procedural_tech"),
+        ):
+            self._op_combo.addItem(label, mode_key)
+        top.addWidget(self._op_combo)
+
+        self._gen_btn = _btn("EXECUTE")
         self._gen_btn.clicked.connect(lambda: self.generate_async(self._prompt_in.text()))
         top.addWidget(self._gen_btn)
 
@@ -682,7 +938,7 @@ class HoloImageStudioWidget(HoloFloatWidget):
 
         ctrl = QHBoxLayout()
         ctrl.setSpacing(6)
-        sep_lbl = QLabel("SKELETON SEP")
+        sep_lbl = QLabel("EXPLODE / SEP")
         sep_lbl.setFont(QFont("Consolas", 6, QFont.Weight.Bold))
         sep_lbl.setStyleSheet("color: #7ac8e0; background: transparent;")
         ctrl.addWidget(sep_lbl)
@@ -705,29 +961,42 @@ class HoloImageStudioWidget(HoloFloatWidget):
         rev_btn = _btn("EXPLORER")
         rev_btn.clicked.connect(self._reveal_current)
         ctrl.addWidget(rev_btn)
-
-        web_btn = _btn("WEB 3D STUDIO")
-        web_btn.clicked.connect(self._open_web_workspace)
-        ctrl.addWidget(web_btn)
         bl.addLayout(ctrl)
 
-        self._status_lbl = QLabel("Mouse drag rotates · scroll zooms · Hand Gestures tracks palm, pinch & splay.")
+        self._status_lbl = QLabel("Native Holo 3D Studio (Images + .GLB/.OBJ/.STL) · Drag rotates · Scroll zooms.")
         self._status_lbl.setFont(QFont("Consolas", 7))
         self._status_lbl.setStyleSheet("color: #6ab8d4; background: transparent;")
         bl.addWidget(self._status_lbl)
         self.hide()
 
     def generate_async(self, prompt: str) -> None:
+        op_mode = str(self._op_combo.currentData() or "text_to_image")
         p = (prompt or "cybernetic reactor core").strip()
+        src = self._current_path if (self._current_path and self._current_path.is_file()) else None
+        if op_mode in ("image_to_image", "bg_remove", "upscale", "segment", "understand", "reconstruct_3d") and src is None:
+            self._status_lbl.setText(f"Select or generate a source image via OPEN before running '{op_mode}'.")
+            return
         self._gen_btn.setEnabled(False)
-        self._status_lbl.setText(f"Generating 3D image for '{p[:40]}'…")
+        self._status_lbl.setText(f"Running native Visual Engine [{op_mode}] for '{p[:34]}'…")
         self.show()
         self.raise_()
 
         def work():
             try:
-                out_path, mode = generate_holo_image(p)
-                self._gen_done_sig.emit(str(out_path), mode)
+                if op_mode in ("text_to_image", "image_to_image", "bg_remove", "upscale", "procedural_tech"):
+                    ren = "procedural_tech" if op_mode == "procedural_tech" else "auto"
+                    out_path, mode = generate_holo_image(
+                        p, renderer=ren, mode=op_mode, source_path=src,
+                    )
+                    self._gen_done_sig.emit(str(out_path), mode)
+                    return
+
+                from visual_engine.workers.primary_worker import PrimaryImageWorker
+                worker = PrimaryImageWorker(allow_local_vision_fallback=True)
+                summary = worker.run_sync(task_type=op_mode, prompt=p, source_path=src)
+                uri = str(summary.get("storage_uri") or "")
+                note = str(summary.get("summary") or summary.get("model_id") or op_mode)
+                self._gen_done_sig.emit(uri or str(src or ""), note)
             except Exception as e:
                 self._gen_done_sig.emit("", f"error:{e}")
 
@@ -736,30 +1005,33 @@ class HoloImageStudioWidget(HoloFloatWidget):
     def _on_gen_done(self, path_str: str, mode: str) -> None:
         self._gen_btn.setEnabled(True)
         if not path_str:
-            self._status_lbl.setText(f"Generation failed: {mode}")
+            self._status_lbl.setText(f"Visual operation failed: {mode}")
             return
         self.open_image(path_str)
-        src_note = "Procedural Technical Renderer" if mode == "procedural_tech" else f"Local AI ({mode})"
-        self._status_lbl.setText(f"Preview ready ({src_note}): {path_str}")
-        self._logger_cb(f"SYS: Image preview saved at {path_str} ({src_note}).")
+        src_note = "Procedural Technical Renderer" if mode == "procedural_tech" else mode
+        self._status_lbl.setText(f"Ready ({src_note}): {Path(path_str).name}")
+        self._logger_cb(f"SYS: Visual output ready at {path_str} ({src_note}).")
 
     def open_image(self, path_str: str) -> bool:
         p = Path(path_str)
-        if self.canvas.load_image(p):
+        ext = p.suffix.lower()
+        ok = self.canvas.load_mesh(p) if ext in (".glb", ".obj", ".stl") else self.canvas.load_image(p)
+        if ok:
             self._current_path = p
-            self._status_lbl.setText(f"Loaded 3D mesh: {p.name}")
+            kind = "3D Mesh" if ext in (".glb", ".obj", ".stl") else "Hologram Relief"
+            self._status_lbl.setText(f"Loaded {kind}: {p.name}")
             self.show()
             self.raise_()
             return True
-        self._status_lbl.setText(f"Could not load image: {path_str}")
+        self._status_lbl.setText(f"Could not load asset: {path_str}")
         return False
 
     def _browse_image(self) -> None:
         start = str(artifact_registry.HOLO_IMAGES_DIR if artifact_registry.HOLO_IMAGES_DIR.exists()
                     else artifact_registry.DEFAULT_PROJECTS_ROOT)
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Hologram Image", start,
-            "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
+            self, "Open Hologram Image or 3D Mesh", start,
+            "Visual & 3D Assets (*.png *.jpg *.jpeg *.webp *.bmp *.glb *.obj *.stl)"
         )
         if path:
             self.open_image(path)
@@ -769,13 +1041,6 @@ class HoloImageStudioWidget(HoloFloatWidget):
         ok, msg = artifact_registry.open_in_explorer(target)
         self._status_lbl.setText(msg)
         self._logger_cb(f"SYS: {msg}" if ok else f"ERR: {msg}")
-
-    def _open_web_workspace(self) -> None:
-        import webbrowser
-        url = get_visual_workspace_url()
-        webbrowser.open(url)
-        self._status_lbl.setText(f"Opened Web Visual Workspace: {url}")
-        self._logger_cb(f"SYS: Opened {url}")
 
     def toggle_gestures(self) -> None:
         self.set_gestures(not self._gesture_running)

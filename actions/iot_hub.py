@@ -44,6 +44,8 @@ def iot_hub(
 
     if action == "status":
         st = hub.status()
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("iot")
         return (
             f"IoT Hub active (zero_cost={st['zero_cost_mode']}): "
             f"{st['device_count']} device(s) registered, {st['online_count']} reachable "
@@ -55,6 +57,8 @@ def iot_hub(
             room=params.get("room"),
             device_type=params.get("device_type"),
         )
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("iot")
         if not devs:
             return "No IoT devices registered yet."
         lines = [
@@ -160,6 +164,8 @@ def iot_hub(
             )
 
         res = hub.execute_command(dev["device_id"], command, cmd_params, security_mode=sec_mode)
+        if player and hasattr(player, "refresh_sovereign_deck"):
+            player.refresh_sovereign_deck("iot")
         return f"[{res.status}] {res.detail} State={json.dumps(res.observed_state)}"
 
     return f"Unsupported iot_hub action '{action}'."

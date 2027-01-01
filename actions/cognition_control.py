@@ -35,6 +35,8 @@ def cognition_control(
             return "Pinning ongoing goals requires Creator biometric access."
         goal = str(params.get("goal") or "").strip()
         goals = svc.episodic.pin_goal(goal)
+        if player and hasattr(player, "refresh_sovereign_deck"):
+            player.refresh_sovereign_deck("cognition")
         return "Pinned ongoing goal. Active goals: " + ("; ".join(goals) or "none")
 
     if action == "complete_goal":
@@ -42,10 +44,14 @@ def cognition_control(
             return "Completing ongoing goals requires Creator biometric access."
         goal = str(params.get("goal") or "").strip()
         goals = svc.episodic.complete_goal(goal)
+        if player and hasattr(player, "refresh_sovereign_deck"):
+            player.refresh_sovereign_deck("cognition")
         return "Updated active goals: " + ("; ".join(goals) or "none")
 
     if action == "empathy":
         emp = svc.empathy.snapshot()
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("cognition")
         return (
             f"Empathy state: posture={emp.support_style}, user_tone={emp.last_user_tone}, "
             f"valence={emp.valence:+.2f}, stress={emp.stress_load:.2f}, "
@@ -57,6 +63,8 @@ def cognition_control(
     st = svc.status(security_mode=sec_mode)
     work = st["working_state"]
     emp = st["empathy"]
+    if player and hasattr(player, "open_sovereign_deck"):
+        player.open_sovereign_deck("cognition")
     return (
         f"Perpetual Cognition active: turns_recorded={work['turn_count']}, "
         f"active_goals={len(work['active_goals'])}, recent_topics={len(work['recent_topics'])}, "

@@ -78,6 +78,7 @@ from core.holo_widgets import (
     StarkArcGauge,
 )
 from core.holo_3d_viewer import HoloImageStudioWidget
+from core.holo_cognitive_widget import HoloSovereignWidget
 from core.holo_news_widget import HoloIntelDashboardWidget
 
 
@@ -4006,6 +4007,8 @@ class MainWindow(QMainWindow):
     _holo_close_sig = pyqtSignal()
     _holo_gest_sig  = pyqtSignal(bool)
     _holo_tf_sig    = pyqtSignal(object)                    # dict{zoom,explode,yaw,pitch}
+    _sov_open_sig   = pyqtSignal(str)                       # tab name ('cognition'|'iot'|'tactical'|'physical')
+    _sov_refresh_sig = pyqtSignal(str)                      # optional tab refresh signal
     _emotion_sig    = pyqtSignal(str, float, str)           # (emotion, intensity, reason)
     _intel_bundle_sig = pyqtSignal(dict, str)               # (bundle_dict, topic)
     _intel_weather_sig = pyqtSignal(dict, bool)             # (weather_dict, open_dashboard)
@@ -4357,6 +4360,12 @@ class MainWindow(QMainWindow):
             logger_cb=lambda m: self._log_sig.emit(m),
         )
 
+        # Floating Holographic Sovereign Command Deck (C1 Cognition, C2 IoT, C3 Tactical, C4 Physical)
+        self._sovereign_widget = HoloSovereignWidget(
+            palette_fn=_pal_fn, parent=cw,
+            logger_cb=lambda m: self._log_sig.emit(m),
+        )
+
         # Floating Holographic Multi-Widget Intelligence & News Dashboard
         self.on_intel_play_item = None
         self.on_intel_play_clip = None
@@ -4425,6 +4434,7 @@ class MainWindow(QMainWindow):
             self._holo_video,
             self._holo_studio,
             self._intel_widget,
+            self._sovereign_widget,
         ]
         self._holo_laid_out = False
         self._sync_hud_radial_meta()
@@ -4475,6 +4485,8 @@ class MainWindow(QMainWindow):
         self._holo_close_sig.connect(lambda: self._holo_studio.hide())
         self._holo_gest_sig.connect(lambda en: self._holo_studio.set_gestures(en))
         self._holo_tf_sig.connect(self._on_holo_studio_transform)
+        self._sov_open_sig.connect(lambda tab: self._sovereign_widget.open_tab(tab or "cognition"))
+        self._sov_refresh_sig.connect(self._on_sov_refresh)
         self._emotion_sig.connect(self._apply_emotion)
         self._intel_bundle_sig.connect(self._show_intel_bundle)
         self._intel_weather_sig.connect(self._update_intel_weather)
@@ -4643,6 +4655,8 @@ class MainWindow(QMainWindow):
             self._holo_video.move((W - self._holo_video.width()) // 2, top_y + 24)
         if force and hasattr(self, "_holo_studio"):
             self._holo_studio.move((W - self._holo_studio.width()) // 2, max(top_y, (H - self._holo_studio.height()) // 2))
+        if force and hasattr(self, "_sovereign_widget"):
+            self._sovereign_widget.move((W - self._sovereign_widget.width()) // 2, max(top_y, (H - self._sovereign_widget.height()) // 2))
         if force and hasattr(self, "_intel_widget"):
             iw = min(840, max(560, W - 120))
             ih = min(540, max(390, H - top_y - 76))
@@ -5223,6 +5237,32 @@ class MainWindow(QMainWindow):
         self._drawer_btn.setToolTip("Setup — Settings & Biometrics")
         self._drawer_btn.clicked.connect(self._toggle_drawer)
         ll.addWidget(self._drawer_btn)
+
+        _wing_btn_qss = f"""
+            QPushButton {{
+                background: rgba(4, 24, 38, 160); color: {C.PRI};
+                border: 1px solid {_glass_rgba(C.BORDER_B, 190)}; border-radius: 2px;
+                padding: 0 7px;
+            }}
+            QPushButton:hover {{ color: #ffb347; border-color: #ffb347; }}
+        """
+        self._studio_btn = QPushButton("◈ 3D")
+        self._studio_btn.setFixedHeight(26)
+        self._studio_btn.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        self._studio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._studio_btn.setToolTip("Toggle 3D Holographic Studio Widget (Images + .GLB/.OBJ/.STL)")
+        self._studio_btn.setStyleSheet(_wing_btn_qss)
+        self._studio_btn.clicked.connect(lambda: self._toggle_holo_widget(self._holo_studio))
+        ll.addWidget(self._studio_btn)
+
+        self._sov_btn = QPushButton("❖ DECK")
+        self._sov_btn.setFixedHeight(26)
+        self._sov_btn.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        self._sov_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sov_btn.setToolTip("Toggle Sovereign Holographic Deck (Cognition, IoT, Tactical, Physical CV)")
+        self._sov_btn.setStyleSheet(_wing_btn_qss)
+        self._sov_btn.clicked.connect(lambda: self._toggle_holo_widget(self._sovereign_widget))
+        ll.addWidget(self._sov_btn)
 
         _wing_l = QFrame(left_wing)
         _wing_l.setFixedHeight(1)
@@ -6943,8 +6983,19 @@ class MainWindow(QMainWindow):
         ov.raise_()
         self._plugin_settings_overlay = ov   # keep a reference so it isn't GC'd
 
+    def _on_sov_refresh(self, tab: str) -> None:
+        sw = getattr(self, "_sovereign_widget", None)
+        if sw is not None:
+            if tab and sw.isVisible():
+                sw.select_tab(tab)
+            elif sw.isVisible():
+                sw.refresh_active_tab()
+
     def _apply_security_badge(self, text: str, color_key: str, tooltip: str):
-        # Bottom-left status badges removed by design; security state is tracked in Settings → Security.
+        # Bottom-left status badges removed by design; security state is tracked in Settings -> Security.
+        sw = getattr(self, "_sovereign_widget", None)
+        if sw is not None and sw.isVisible():
+            sw.refresh_active_tab()
         return
 
     def _apply_scan_mode(self, active: bool, label: str):
@@ -7506,6 +7557,19 @@ class PaiUI:
 
     def transform_holo_studio(self, zoom=None, explode=None, yaw=None, pitch=None) -> None:
         self._win._holo_tf_sig.emit({"zoom": zoom, "explode": explode, "yaw": yaw, "pitch": pitch})
+
+    def open_sovereign_deck(self, tab: str = "cognition") -> None:
+        """Thread-safe: display the native PyQt6 Sovereign Holographic Deck on the requested tab."""
+        self._win._sov_open_sig.emit(str(tab or "cognition"))
+
+    def refresh_sovereign_deck(self, tab: str = "") -> None:
+        """Thread-safe: refresh visible Sovereign Holographic Deck state."""
+        self._win._sov_refresh_sig.emit(str(tab or ""))
+
+    def set_security_manager(self, security_manager) -> None:
+        """Bind SecurityManager cleanly to native holographic cognitive widgets."""
+        if hasattr(self._win, "_sovereign_widget"):
+            self._win._sovereign_widget.set_security_manager(security_manager)
 
     def set_audio_level(self, level: float) -> None:
         """Thread-safe: feed a 0.0–1.0 live audio level to the HUD waveform.

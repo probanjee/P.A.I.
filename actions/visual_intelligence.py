@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import time
-import webbrowser
 
 from core import artifact_registry
-from core.holo_3d_viewer import generate_holo_image, get_visual_workspace_url
+from core.holo_3d_viewer import generate_holo_image
 
 
 def visual_intelligence(
@@ -24,9 +23,9 @@ def visual_intelligence(
     wait_for_result = bool(params.get("wait", True))
 
     if action == "open_workspace":
-        url = get_visual_workspace_url()
-        webbrowser.open(url)
-        return f"Opened interactive Three.js Visual Workspace at {url}."
+        if player and hasattr(player, "open_holo_studio"):
+            player.open_holo_studio()
+        return "Opened P.A.I.'s native 3D Holographic Studio widget."
 
     if not request_text:
         return "Provide a natural-language visual request (e.g. image prompt, segment/analyze/3D request)."
@@ -109,11 +108,11 @@ def visual_intelligence(
     if cur["status"] == "failed":
         return f"Visual job {jid} refused/failed [{cur.get('error_code')}]: {cur.get('error_message')}"
     if cur["status"] != "completed":
-        return f"Visual job {jid} is still '{cur['status']}' ({cur.get('stage')}). Monitor live in {get_visual_workspace_url()}"
+        return f"Visual job {jid} is still '{cur['status']}' ({cur.get('stage')}) in the native Holographic Studio queue."
 
     rs = cur.get("result_summary") or {}
     storage_uri = rs.get("storage_uri")
-    if storage_uri and str(storage_uri).lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+    if storage_uri and str(storage_uri).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".glb", ".obj", ".stl")):
         if player and hasattr(player, "open_holo_studio"):
             player.open_holo_studio(str(storage_uri))
 
@@ -136,7 +135,7 @@ TOOL = {
         "Routes natural-language visual intelligence requests across P.A.I.'s local zero-cost engines: "
         "ComfyUI SDXL generation/editing, Qwen2.5-VL 3B image understanding, SAM 2.1 segmentation, "
         "TripoSR/SF3D image-to-3D GLB reconstruction, headless Blender exploded-view/export, honest "
-        "Rigify inspection (refuses fake auto-rigging), or opening the /visual Three.js workspace."
+        "Rigify inspection (refuses fake auto-rigging), or opening the native PyQt6 Holographic Studio widget."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -144,7 +143,7 @@ TOOL = {
             "action": {
                 "type": "STRING",
                 "enum": ["orchestrate", "open_workspace"],
-                "description": "Use 'orchestrate' for visual/3D tasks or 'open_workspace' to launch /visual UI.",
+                "description": "Use 'orchestrate' for visual/3D tasks or 'open_workspace' to show the native 3D Holographic Studio.",
             },
             "request": {
                 "type": "STRING",

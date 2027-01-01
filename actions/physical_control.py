@@ -41,6 +41,8 @@ def physical_control(
     if action == "emergency_stop":
         reason = str(params.get("reason") or "user_emergency_stop").strip()
         res = eng.emergency_stop(reason=reason, security_mode=sec_mode)
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("physical")
         return (
             f"[ESTOP_ENGAGED] Emergency stop latched (reason={res['reason']}). "
             f"Notified actuators={res['notified']}, unreachable={res['unreachable']}."
@@ -51,6 +53,8 @@ def physical_control(
 
     if action == "status":
         st = eng.status()
+        if player and hasattr(player, "open_sovereign_deck"):
+            player.open_sovereign_deck("physical")
         return (
             f"Physical Engine status: e_stop_active={st['e_stop_active']} "
             f"(reason='{st['e_stop_reason']}'), actuators={st['actuator_count']}, online={st['online_count']}."
@@ -89,6 +93,8 @@ def physical_control(
                 security_mode=sec_mode,
             )
             warn = f" Warnings={obs['warnings']}" if obs["warnings"] else ""
+            if player and hasattr(player, "refresh_sovereign_deck"):
+                player.refresh_sovereign_deck("physical")
             return f"[SCENE_OK] {obs['summary']} Objects={obs['objects']}.{warn}"
         except Exception as exc:
             return f"Scene inspection failed: {exc}"

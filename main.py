@@ -773,6 +773,8 @@ class PaiLive:
 
         # ── Biometric Security (3D Face + Passive Creator Voice) ─────────────
         self._security = SecurityManager()
+        if hasattr(self.ui, "set_security_manager"):
+            self.ui.set_security_manager(self._security)
         self._voice_monitor = biometrics.PassiveVoiceMonitor(sr=SEND_SAMPLE_RATE)
         self._voice_bio_queue: queue.Queue = queue.Queue(maxsize=64)
         self._voice_enroll_active = False
