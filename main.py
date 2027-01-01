@@ -78,6 +78,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 from ui import PaiUI
+from cognitive_engine.cognition.cognition_service import get_cognition_service
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
     save_session_summary, pop_last_session,
@@ -685,6 +686,7 @@ class PaiLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._emotion_engine   = EmotionEngine()
+        self._cognition        = get_cognition_service()
         self._task_sfx_lock    = threading.Lock()
         self._last_task_sfx_t  = 0.0
         self._offline_mode     = False
@@ -2223,12 +2225,14 @@ class PaiLive:
         from datetime import datetime
         now = datetime.now().strftime("%A, %B %d, %Y — %I:%M %p")
         name = getattr(self, "_asst_name", "PAI")
+        cog_ctx = self._cognition.build_prompt_context(security_mode=self._security.mode)
         return (
             f"You are {name}, an intelligent, emotionally expressive desktop AI assistant "
             f"currently running in OFFLINE LOCAL MODE via Ollama because internet access is down.\n"
             f"Current time: {now}\n"
             f"{self._security.prompt_context()}"
-            f"{autonomous_mind.prompt_context()}"
+            f"{autonomous_mind.prompt_context(security_mode=self._security.mode)}"
+            f"{cog_ctx}"
             "Keep replies natural, warm, concise (1-3 spoken sentences), and match the user's language."
         )
 
@@ -2306,7 +2310,7 @@ class PaiLive:
         security_ctx = self._security.prompt_context()
         from core import artifact_registry
         artifact_ctx = artifact_registry.prompt_context()
-        thought_ctx = autonomous_mind.prompt_context()
+        thought_ctx = autonomous_mind.prompt_context(security_mode=_sec["mode"])
 
         # Everything the model is told about *itself* is derived here, not
         # written into prompt.txt: the name comes from config, the platform from
@@ -2331,6 +2335,9 @@ class PaiLive:
         parts = [time_ctx, identity_ctx, security_ctx, artifact_ctx]
         if thought_ctx:
             parts.append(thought_ctx)
+        cog_ctx = self._cognition.build_prompt_context(security_mode=_sec["mode"])
+        if cog_ctx:
+            parts.append(cog_ctx)
         offline_note = self._offline_engine.recent_context_note()
         if offline_note:
             parts.append(offline_note)
@@ -2454,7 +2461,13 @@ class PaiLive:
                     return f"Saved memory: {category}/{key}."
                 return "Need key and value to save memory."
             if name == "recall_memory":
-                return search_memory(args.get("query", ""), limit=8)
+                _include_facts = self._security.mode in ("creator", "creator_pending_voice", "unconfigured")
+                return self._cognition.recall(
+                    args.get("query", ""),
+                    limit=8,
+                    security_mode=self._security.mode,
+                    include_facts=_include_facts,
+                )
             if name == "system_status":
                 self._play_task_sfx(name, args)
                 return str(get_system_status())
@@ -2557,11 +2570,13 @@ class PaiLive:
                     result = self._security.detailed_status()
 
             elif name == "recall_memory":
-                # Local file search: no network, no second model. Kept out of
-                # the executor deliberately — it is a dictionary scan over a few
-                # hundred short strings, and a thread hop would cost more than
-                # the work itself.
-                result = search_memory(args.get("query", ""), limit=8)
+                _include_facts = self._security.mode in ("creator", "creator_pending_voice", "unconfigured")
+                result = self._cognition.recall(
+                    args.get("query", ""),
+                    limit=8,
+                    security_mode=self._security.mode,
+                    include_facts=_include_facts,
+                )
 
             elif name == "undo":
                 if str(args.get("action", "")).lower().strip() == "list":
@@ -3063,6 +3078,21 @@ class PaiLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                _sec_snap = self._security.snapshot()
+                                _cog_res = self._cognition.record_turn(
+                                    "user",
+                                    full_in,
+                                    security_mode=_sec_snap["mode"],
+                                    user_label=_sec_snap["user_label"],
+                                )
+                                _emp = _cog_res.get("empathy") or {}
+                                if _emp.get("recommended_emotion"):
+                                    sm_e, sm_i, sm_r = self._emotion_engine.smooth_shift(
+                                        _emp["recommended_emotion"],
+                                        float(_emp.get("recommended_intensity", 0.7)),
+                                        reason="empathy_continuity",
+                                    )
+                                    self.ui.set_emotion(sm_e, sm_i, sm_r)
                                 if self._check_and_handle_name_violation(full_in):
                                     in_buf = []
                                     out_buf = []
@@ -3096,6 +3126,13 @@ class PaiLive:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
+                                _sec_snap = self._security.snapshot()
+                                self._cognition.record_turn(
+                                    "assistant",
+                                    full_out,
+                                    security_mode=_sec_snap["mode"],
+                                    user_label=_sec_snap["user_label"],
+                                )
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "pai",
@@ -3492,6 +3529,11 @@ class PaiLive:
         while True:
             await asyncio.sleep(10)
             alert = await asyncio.to_thread(self._sys_monitor.check)
+            try:
+                from cognitive_engine.tactical.engine import get_tactical_engine
+                await asyncio.to_thread(get_tactical_engine().record_telemetry, persist_pg=True)
+            except Exception:
+                pass
             if not alert or not self.session or not self._awake:
                 continue
             # Don't interrupt an active conversation
@@ -3559,7 +3601,11 @@ class PaiLive:
             if speaking:
                 continue
 
-            if not self._proactive.should_trigger(self._last_user_speech):
+            _emp_snap = self._cognition.empathy.snapshot()
+            if not self._proactive.should_trigger(
+                self._last_user_speech,
+                cooldown_multiplier=_emp_snap.proactive_cooldown_mult,
+            ):
                 continue
 
             self._proactive.mark_triggered()
@@ -3568,10 +3614,19 @@ class PaiLive:
                 memory       = await asyncio.to_thread(load_memory)
                 monitors     = await asyncio.to_thread(list_monitors)
                 recent_turns = self._session_log[-8:] if self._session_log else []
+                _sec_p = self._security.snapshot()
+                _tac_ctx = None
+                try:
+                    from cognitive_engine.tactical.engine import get_tactical_engine
+                    _tac_ctx = get_tactical_engine().build_prompt_context(security_mode=_sec_p["mode"]) or None
+                except Exception:
+                    pass
                 prompt = self._proactive.build_prompt(
-                    memory       = memory,
-                    monitors     = monitors or None,
-                    recent_turns = recent_turns or None,
+                    memory          = memory,
+                    monitors        = monitors or None,
+                    recent_turns    = recent_turns or None,
+                    empathy_context = self._cognition.empathy.prompt_guidance() or None,
+                    tactical_context= _tac_ctx,
                 )
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": prompt}]},
@@ -3599,7 +3654,7 @@ class PaiLive:
                 recent = self._session_log[-8:] if self._session_log else []
                 spoken, emo = await asyncio.to_thread(
                     autonomous_mind.autonomous_background_reflection,
-                    memory, recent or None, monitors or None,
+                    memory, recent or None, monitors or None, self._security.mode,
                 )
                 self._emotion_engine.set(emo, 0.80, reason="autonomous_reflection")
                 self.ui.set_emotion(emo, 0.80, "autonomous_reflection")

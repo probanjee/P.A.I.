@@ -34,6 +34,8 @@ NORMAL_USER_TOOLS: frozenset[str] = frozenset({
     "recall_memory",
     "holo_studio",
     "visual_intelligence",
+    "cognition_control",
+    "tactical_advisor",
     "autonomous_think",
 })
 
@@ -55,6 +57,7 @@ CREATOR_ONLY_TOOLS: frozenset[str] = frozenset({
     "undo",
     "shutdown_pai",
     "dev_mode",
+    "iot_hub",
 })
 
 
@@ -280,7 +283,7 @@ class SecurityManager:
     def is_tool_allowed(self, tool_name: str) -> tuple[bool, str]:
         """Enforce Normal User vs Creator tool privileges."""
         with self._lock:
-            if tool_name == "close_camera":
+            if tool_name in ("close_camera", "physical_control"):
                 return True, ""
 
             if self.mode == "unconfigured":

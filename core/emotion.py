@@ -150,3 +150,21 @@ class EmotionEngine:
                 self._intensity = 0.55
                 self._reason = ""
             return self._emotion, self._intensity, self._reason
+
+    def smooth_shift(
+        self,
+        emotion: str,
+        intensity: float = 0.75,
+        reason: str = "",
+        hold_secs: float = 18.0,
+    ) -> tuple[str, float, str]:
+        """Smooth intensity transitions when sustained emotional tone is present."""
+        with self._lock:
+            cur_e, cur_i, _ = self.current()
+            target_e = (emotion or "calm").strip().lower()
+            if target_e not in EMOTIONS:
+                target_e = "calm"
+            blended_i = round(0.45 * cur_i + 0.55 * max(0.0, min(1.0, float(intensity))), 2)
+            # Only switch active label away from non-calm if intensity >= 0.58 or same emotion
+            chosen_e = target_e if (cur_e == "calm" or target_e == cur_e or float(intensity) >= 0.58) else cur_e
+            return self.set(chosen_e, blended_i, reason=reason, hold_secs=hold_secs)

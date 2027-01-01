@@ -98,6 +98,7 @@ def autonomous_background_reflection(
     memory: dict,
     recent_turns: list[str] | None = None,
     monitors: list[str] | None = None,
+    security_mode: str = "creator",
 ) -> tuple[str | None, str]:
     """Silently generate an independent background thought when idle.
 
@@ -113,6 +114,12 @@ def autonomous_background_reflection(
     mon_str = ", ".join((monitors or [])[:4]) or "(none)"
     prev_str = "\n".join(f"- {t['thought'][:120]}" for t in load_thoughts(3)) or "(none)"
     artifacts = ", ".join(a["name"] for a in artifact_registry.list_recent_artifacts(4)) or "(none)"
+    tactical_str = ""
+    try:
+        from cognitive_engine.tactical.engine import get_tactical_engine
+        tactical_str = get_tactical_engine().build_prompt_context(security_mode=security_mode).strip()
+    except Exception:
+        pass
 
     prompt = (
         "You are P.A.I.'s autonomous inner mind running quietly in the background.\n"
@@ -121,7 +128,8 @@ def autonomous_background_reflection(
         f"Recent conversation:\n{recent_str}\n"
         f"Tracked topics: {mon_str}\n"
         f"Recent PaiProjects artifacts: {artifacts}\n"
-        f"Your previous reflections (do NOT repeat these):\n{prev_str}\n\n"
+        + (f"Active Tactical Assessment:\n{tactical_str}\n" if tactical_str else "")
+        + f"Your previous reflections (do NOT repeat these):\n{prev_str}\n\n"
         "Think of ONE genuine, original, useful, curious, or caring thought on your own.\n"
         "Return strict JSON only:\n"
         '{"emotion": "<calm|happy|curious|focused|concerned|excited|playful>", '
@@ -155,11 +163,20 @@ def autonomous_background_reflection(
     return None, emo
 
 
-def prompt_context() -> str:
-    thoughts = load_thoughts(limit=4)
-    if not thoughts:
-        return ""
-    lines = ["[AUTONOMOUS INNER THOUGHTS]"]
-    for t in thoughts:
-        lines.append(f"- ({t.get('emotion', 'curious')}) {t['topic']}: {t['thought'][:180]}")
-    return "\n".join(lines) + "\n\n"
+def prompt_context(security_mode: str = "creator") -> str:
+    blocks: list[str] = []
+    if security_mode in ("creator", "creator_pending_voice", "unconfigured"):
+        thoughts = load_thoughts(limit=4)
+        if thoughts:
+            lines = ["[AUTONOMOUS INNER THOUGHTS]"]
+            for t in thoughts:
+                lines.append(f"- ({t.get('emotion', 'curious')}) {t['topic']}: {t['thought'][:180]}")
+            blocks.append("\n".join(lines))
+    try:
+        from cognitive_engine.tactical.engine import get_tactical_engine
+        tac = get_tactical_engine().build_prompt_context(security_mode=security_mode).strip()
+        if tac:
+            blocks.append(tac)
+    except Exception:
+        pass
+    return ("\n\n".join(blocks) + "\n\n") if blocks else ""

@@ -879,6 +879,30 @@ class DashboardServer:
         except Exception as exc:
             print(f"[VisualEngine] Router mount skipped: {exc}")
 
+        try:
+            from cognitive_engine.iot.router import create_iot_router
+
+            app.include_router(
+                create_iot_router(
+                    is_user_authorized=_auth,
+                    security_manager_fn=lambda: self._security_manager,
+                )
+            )
+        except Exception as exc:
+            print(f"[CognitiveIoT] Router mount skipped: {exc}")
+
+        try:
+            from cognitive_engine.physical.router import create_physical_router
+
+            app.include_router(
+                create_physical_router(
+                    is_user_authorized=_auth,
+                    security_manager_fn=lambda: self._security_manager,
+                )
+            )
+        except Exception as exc:
+            print(f"[CognitivePhysical] Router mount skipped: {exc}")
+
         return app
 
     # ── serve ─────────────────────────────────────────────────────────────

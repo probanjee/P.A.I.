@@ -34,11 +34,12 @@ class ProactiveEngine:
 
     # ── Trigger gate ───────────────────────────────────────────────────────────
 
-    def should_trigger(self, last_user_speech: float) -> bool:
+    def should_trigger(self, last_user_speech: float, *, cooldown_multiplier: float = 1.0) -> bool:
         now = time.monotonic()
+        eff_cd = max(30.0, self.check_cooldown * max(0.5, float(cooldown_multiplier)))
         return (
             (now - last_user_speech) >= self.min_silence_secs
-            and (now - self._last_triggered) >= self.check_cooldown
+            and (now - self._last_triggered) >= eff_cd
         )
 
     def mark_triggered(self) -> None:
@@ -52,6 +53,8 @@ class ProactiveEngine:
         memory:       dict,
         monitors:     list[str] | None = None,
         recent_turns: list[str] | None = None,
+        empathy_context: str | None = None,
+        tactical_context: str | None = None,
     ) -> str:
         """
         Build a context snapshot for Gemini.
@@ -119,6 +122,8 @@ class ProactiveEngine:
             monitor_ctx,
             recent_ctx,
             thought_ctx,
+            (f"\n{empathy_context}" if empathy_context else ""),
+            (f"\n{tactical_context}" if tactical_context else ""),
             "",
             "Task:",
             focus,

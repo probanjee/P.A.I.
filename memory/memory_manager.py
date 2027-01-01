@@ -383,6 +383,16 @@ def search_memory(query: str, limit: int = 8) -> str:
     return head + "\n" + "\n".join(lines) + more
 
 
+def hybrid_search_memory(query: str, limit: int = 8, security_mode: str = "creator") -> str:
+    """Combine structured long_term.json facts with semantic TF-IDF episodic recall."""
+    try:
+        from cognitive_engine.cognition.cognition_service import PerpetualCognitionService
+        svc = PerpetualCognitionService(sync_postgres=False)
+        return svc.recall(query, limit=limit, security_mode=security_mode, include_facts=True)
+    except Exception:
+        return search_memory(query, limit=limit)
+
+
 def all_entries_for_ui() -> list[dict]:
     """Flat list for the memory panel: what PAI knows, and when it learned it.
     Sorted newest first so the panel opens on what changed most recently."""
