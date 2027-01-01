@@ -1,0 +1,13 @@
+{
+  "valence": 0.133,
+  "arousal": 0.35,
+  "stress_load": 0.152,
+  "warmth": 0.707,
+  "support_style": "steady_warmth",
+  "recommended_emotion": "calm",
+  "recommended_intensity": 0.62,
+  "proactive_cooldown_mult": 1.0,
+  "last_user_tone": "calm",
+  "turns_observed": 1,
+  "updated_at": "2027-01-01T18:00:42.735381+00:00"
+}

@@ -16,7 +16,7 @@ from actions.proactive import ProactiveEngine  # noqa: E402
 from actions.tactical_advisor import TOOL as TAC_TOOL, tactical_advisor  # noqa: E402
 from cognitive_engine.cognition.cognition_service import PerpetualCognitionService  # noqa: E402
 from cognitive_engine.tactical import engine as tac_engine_mod  # noqa: E402
-from cognitive_engine.tactical.engine import TacticalEngine  # noqa: E402
+from cognitive_engine.tactical.engine import TacticalEngine, _sample_live_telemetry  # noqa: E402
 from cognitive_engine.tactical.models import (  # noqa: E402
     TacticalBriefing,
     TacticalTelemetrySample,
@@ -72,6 +72,11 @@ class TestPhaseC3TacticalMLAndPrivacy(unittest.TestCase):
                 security_manager=_FakeSecurity("creator"),
             )
             self.assertIn("INSUFFICIENT_BASELINE", add_res)
+
+    def test_live_telemetry_probe_reads_real_hardware_snapshot(self):
+        snap = _sample_live_telemetry()
+        self.assertGreater(snap["ram_percent"], 0.0)
+        self.assertGreater(snap["vram_used_mb"], 0.0)
 
     def test_isolation_forest_anomaly_and_drift_detection(self):
         # Cold start honesty

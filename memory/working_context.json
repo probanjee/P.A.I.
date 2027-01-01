@@ -1,0 +1,37 @@
+{
+  "active_goals": [],
+  "recent_topics": [
+    "Go standby mode. Right now."
+  ],
+  "recent_turns": [
+    {
+      "ts": "2027-01-01T18:00:00.146343+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator_pending_voice",
+      "text": "नमस्ते, Prosun Banerjee! अभी 23:29 हैं और मैं आज की ताज़ा खबरें ला रहा हूँ। इससे पहले आपने निगरानी विषयों, एक 3D होलोग्राम फाइल खोलने, और कई भाषाओं में संदेश भेजने व अन्य विषयों पर पूछताछ की थी।",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T18:00:27.124022+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator_pending_voice",
+      "text": "नमस्ते, Prosun Banerjee! अभी 23:29 हैं और मैं आज की ताज़ा खबरें ला रहा हूँ। आपने शुरू में निगरानी के विषयों पर चर्चा की, फिर एक 3D होलोग्राम फ़ाइल खोली और कई भाषाओं में संदेश भेजने और अन्य विषयों के बारे में पूछताछ की थी। ताज़ा खबरों में, 2",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T18:00:42.746705+00:00",
+      "speaker": "user",
+      "security_mode": "creator_pending_voice",
+      "text": "Go standby mode. Right now.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T18:00:42.831346+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator_pending_voice",
+      "text": "Sure thing, Sir, pausing interaction now. I just need a moment to verify your voice, Sir. Could you speak a little more so I can confirm it's you and enter standby?",
+      "emotion": "calm"
+    }
+  ],
+  "turn_count": 4
+}

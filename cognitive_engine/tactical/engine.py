@@ -42,11 +42,9 @@ def _sample_live_telemetry(iot_hub=None) -> dict[str, Any]:
         from visual_engine.hardware import HardwareProbe
 
         snap = HardwareProbe().snapshot()
-        gpus = snap.get("gpus") or []
-        if gpus:
-            sample["vram_used_mb"] = float(gpus[0].get("used_vram_mb") or 0.0)
-            if sample["gpu_percent"] <= 0.0:
-                sample["gpu_percent"] = float(gpus[0].get("utilization_pct") or 0.0)
+        sample["vram_used_mb"] = float(getattr(snap, "vram_used_mb", 0) or 0.0)
+        if sample["gpu_percent"] <= 0.0:
+            sample["gpu_percent"] = float(getattr(snap, "gpu_util_pct", 0.0) or 0.0)
     except Exception:
         pass
 
