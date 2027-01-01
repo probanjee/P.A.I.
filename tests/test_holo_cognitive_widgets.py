@@ -319,8 +319,10 @@ class TestNativeHoloSovereignWidgetC1ToC4(unittest.TestCase):
     def test_mainwindow_and_paiui_holo_deck_and_studio_integration(self):
         import ui
 
-        win = ui.MainWindow(str(PAI_DIR / "config" / "face.png"))
-        pui = ui.PaiUI(win)
+        pui = ui.PaiUI(str(PAI_DIR / "config" / "face.png"))
+        win = pui._win
+        if getattr(pui, "_splash", None) is not None:
+            pui._splash.close()
         try:
             win.show()
             self.app.processEvents()

@@ -4485,7 +4485,7 @@ class MainWindow(QMainWindow):
         self._holo_close_sig.connect(lambda: self._holo_studio.hide())
         self._holo_gest_sig.connect(lambda en: self._holo_studio.set_gestures(en))
         self._holo_tf_sig.connect(self._on_holo_studio_transform)
-        self._sov_open_sig.connect(lambda tab: self._sovereign_widget.open_tab(tab or "cognition"))
+        self._sov_open_sig.connect(self._on_sov_open)
         self._sov_refresh_sig.connect(self._on_sov_refresh)
         self._emotion_sig.connect(self._apply_emotion)
         self._intel_bundle_sig.connect(self._show_intel_bundle)
@@ -6982,6 +6982,11 @@ class MainWindow(QMainWindow):
         ov.show()
         ov.raise_()
         self._plugin_settings_overlay = ov   # keep a reference so it isn't GC'd
+
+    def _on_sov_open(self, tab: str) -> None:
+        sw = getattr(self, "_sovereign_widget", None)
+        if sw is not None:
+            sw.open_tab(tab or "cognition")
 
     def _on_sov_refresh(self, tab: str) -> None:
         sw = getattr(self, "_sovereign_widget", None)

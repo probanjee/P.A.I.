@@ -629,6 +629,11 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
 - **Problems, Bugs & Fixes:**
   1. *Multi-Primitive `.glb` Radial Offset Numpy Broadcast Crash (`0xC0000409`):* `self._tri_verts` (`(N, 3, 3)`) + `self._tri_offsets` (`(N, 3)`) triggered a PyQt6 `paintEvent` `ValueError` for `N > 1` multi-component `.glb` meshes. **Fix:** Expanded offsets explicitly as `self._tri_offsets[:, None, :] * sep` in `Holo3DCanvas.paintEvent` and verified real 2-component `.glb`, `.obj`, and binary `.stl` renders cleanly.
   2. *Unshown `MainWindow` Child `isVisible()` Test Failure:* Testing `win._studio_btn.click()` before calling `win.show()` kept child `isVisible() == False` under PyQt6 rules even though the child widget had been opened. **Fix:** Called `win.show()` cleanly inside `test_mainwindow_and_paiui_holo_deck_and_studio_integration`.
+  3. *Separate `MainWindow` vs `PaiUI._win` Instance & Lambda Slot Drop in Integration Test:* Creating `MainWindow` separately before passing it to `PaiUI` instantiated two distinct windows. **Fix:** Instantiated `pui = PaiUI(...)` cleanly using `win = pui._win` and switched `_sov_open_sig` to bound slot `_on_sov_open`.
+- **Verified Native Holographic Release Gate:**
+  - `pytest` (`test_holo_cognitive_widgets.py` + `test_cognitive_c1..c4.py` + `test_visual_phase1.py`): **`28/28 passed`** (`50.10 s`, exit `0`).
+  - Core unit suites: `test_auto_reply` (`15/15`, exit `0`), `test_intel_dashboard` (`5/5`, exit `0`), `test_leetcode_solver` (`4/4`, exit `0`), `test_name_guard` (`5/5`, exit `0`), `test_whatsapp_fix` (`4/4`, exit `0`), `test_wake_fix` (`10/10 OK`, pre-existing PySide6 `HoloWorldClockWidget` teardown exit `-1073740940` after `OK`).
+  - `ActionRegistry`: **`28 active`** actions. `SecurityVault`: **`71` signed files**, verified `status: ok`.
 
 ---
 

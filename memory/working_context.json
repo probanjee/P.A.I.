@@ -1,37 +1,84 @@
 {
   "active_goals": [],
   "recent_topics": [
+    "That is a crazy thing that I'm heard.",
+    "I want to know your name.",
+    "lish satisfy for the solutions kab hoga English",
+    "anak kecil datang nih.",
+    "So I don't know. What's up? I'm sure",
     "Go standby mode. Right now."
   ],
   "recent_turns": [
     {
-      "ts": "2027-01-01T18:00:00.146343+00:00",
+      "ts": "2027-01-01T20:03:39.858783+00:00",
       "speaker": "assistant",
-      "security_mode": "creator_pending_voice",
-      "text": "नमस्ते, Prosun Banerjee! अभी 23:29 हैं और मैं आज की ताज़ा खबरें ला रहा हूँ। इससे पहले आपने निगरानी विषयों, एक 3D होलोग्राम फाइल खोलने, और कई भाषाओं में संदेश भेजने व अन्य विषयों पर पूछताछ की थी।",
+      "security_mode": "creator",
+      "text": "text is what you would like to say?",
       "emotion": "calm"
     },
     {
-      "ts": "2027-01-01T18:00:27.124022+00:00",
-      "speaker": "assistant",
-      "security_mode": "creator_pending_voice",
-      "text": "नमस्ते, Prosun Banerjee! अभी 23:29 हैं और मैं आज की ताज़ा खबरें ला रहा हूँ। आपने शुरू में निगरानी के विषयों पर चर्चा की, फिर एक 3D होलोग्राम फ़ाइल खोली और कई भाषाओं में संदेश भेजने और अन्य विषयों के बारे में पूछताछ की थी। ताज़ा खबरों में, 2",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T18:00:42.746705+00:00",
+      "ts": "2027-01-01T20:03:54.832152+00:00",
       "speaker": "user",
-      "security_mode": "creator_pending_voice",
-      "text": "Go standby mode. Right now.",
+      "security_mode": "creator",
+      "text": "lish satisfy for the solutions kab hoga English na satisfy",
       "emotion": "calm"
     },
     {
-      "ts": "2027-01-01T18:00:42.831346+00:00",
+      "ts": "2027-01-01T20:03:54.885718+00:00",
       "speaker": "assistant",
-      "security_mode": "creator_pending_voice",
-      "text": "Sure thing, Sir, pausing interaction now. I just need a moment to verify your voice, Sir. Could you speak a little more so I can confirm it's you and enter standby?",
+      "security_mode": "creator",
+      "text": "I understand, Sir. Could you tell me more about what 'English not satisfied' means to you, or what solutions you're looking for?",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:04:30.316804+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "I want to know your name.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:04:30.327354+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator",
+      "text": "You can call me PAI, Sir.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:05:26.035761+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "はい。",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:05:26.117415+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator",
+      "text": "Understood, Sir. What would you like to do next?",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:05:40.504640+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "That is a crazy thing that I'm heard.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:05:40.515784+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator",
+      "text": "अच्छा, आपको ऐसा लगा? ऐसी क्या बात हो गई? मुझे बता सकते हैं?",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-01T20:05:47.507559+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "Fuck you.",
       "emotion": "calm"
     }
   ],
-  "turn_count": 4
+  "turn_count": 20
 }
