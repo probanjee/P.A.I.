@@ -150,7 +150,7 @@ LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 1024
+CHUNK_SIZE          = 512
 
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
@@ -2123,6 +2123,26 @@ class PaiLive:
                 "SYS: I'm asleep — say 'Hey PAI' (Creator) or 'Hey Prosenjit' (Normal)."
             )
             return
+        self._last_turn_submit_t = time.perf_counter()
+        from memory.config_manager import get_aggressive_latency_mode
+        if get_aggressive_latency_mode() and hasattr(self, "_action_registry"):
+            from core.fast_router import try_fast_route
+            _fctx = {
+                "player": self.ui, "speak": self.speak,
+                "response": None, "session_memory": None,
+                "security_manager": self._security,
+            }
+            handled, _fres, _fack = try_fast_route(
+                text,
+                self._action_registry,
+                security_manager=self._security,
+                ctx=_fctx,
+                notify_fn=self.ui.write_log,
+            )
+            if handled:
+                self.ui.write_log(f"PAI: {_fack}")
+                self._last_user_speech = time.monotonic()
+                return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
@@ -3250,13 +3270,20 @@ class PaiLive:
                         self._turn_done_event.clear()
                     continue
 
+                _first_burst = not self._is_speaking
+                if _first_burst:
+                    _t_sub = getattr(self, "_last_turn_submit_t", 0.0)
+                    if _t_sub > 0:
+                        from core.latency_tracker import get_latency_tracker
+                        get_latency_tracker().record("live_ttfa_ms", (time.perf_counter() - _t_sub) * 1000.0)
+                        self._last_turn_submit_t = 0.0
                 self.set_speaking(True)
 
-                # Batch all immediately-available chunks into one write to reduce
-                # thread-pool round-trips (was one asyncio.to_thread per 50ms slice).
-                # Cap at ~200 ms so interrupt() still stops audio within ~200 ms.
+                # First audio chunk after silence flushes fast (~48 ms) so replies start
+                # crisply; steady streaming uses ~160 ms batches to keep thread overhead low.
+                _batch_cap = 2304 if _first_burst else 7680
                 batch = bytearray(chunk)
-                while len(batch) < 9600:   # 9600 bytes ≈ 200 ms at 24 kHz / 16-bit mono
+                while len(batch) < _batch_cap:
                     try:
                         batch.extend(self.audio_in_queue.get_nowait())
                     except asyncio.QueueEmpty:
@@ -3499,9 +3526,19 @@ class PaiLive:
     async def _save_session_summary(self) -> None:
         """Summarise the current session in 1-2 sentences and save to long_term.json."""
         log = self._session_log
-        if len(log) < 3:          # need at least one exchange to be worth saving
+        if not log:
             return
         self._session_log = []    # reset immediately so the next session starts clean
+        try:
+            await asyncio.to_thread(
+                self._cognition.consolidator.consolidate_session_ai,
+                list(log),
+                security_mode=self._security.mode,
+            )
+        except Exception:
+            pass
+        if len(log) < 2:
+            return
 
         memory = load_memory()
         lang_entry = memory.get("identity", {}).get("language", {})
@@ -3552,6 +3589,26 @@ class PaiLive:
                 print(f"[Monitor] ⚠️ Could not send alert: {e}")
 
     # ── Background monitor ──────────────────────────────────────────────────────
+
+    async def _run_autonomous_workflows(self) -> None:
+        """Run queued research/draft/review workflows silently when Creator is away."""
+        await asyncio.sleep(90)
+        while True:
+            try:
+                from cognitive_engine.workflows.engine import AutonomousWorkflowEngine
+                eng = AutonomousWorkflowEngine()
+                ran = await asyncio.to_thread(eng.run_due_if_away, security_manager=self._security)
+                if ran and hasattr(self.ui, "refresh_ops_deck"):
+                    self.ui.refresh_ops_deck("autopilot")
+                for item in ran:
+                    j = (item or {}).get("job") or {}
+                    if j.get("status") == "awaiting_approval":
+                        self.ui.write_log(
+                            f"AUTOPILOT: Workflow '{j.get('title','')}' ready and waiting Creator approval on OPS.06."
+                        )
+            except Exception as e:
+                print(f"[Autopilot] ⚠️ {e}")
+            await asyncio.sleep(120)
 
     async def _run_background_monitor(self) -> None:
         """Check user-configured topics once per day; speak alerts when new headlines appear."""
@@ -3754,6 +3811,11 @@ class PaiLive:
             show_draft = self.ui.show_draft_confirm,
         )
         set_trim_notifier(self.ui.write_log)
+        if hasattr(self, "_offline_engine") and hasattr(self, "_cognition"):
+            self._offline_engine.set_cognition_hook(
+                self._cognition,
+                lambda: getattr(self._security, "mode", "creator"),
+            )
 
         # Tell the device picker the exact rates the streams open at, from the
         # constants that actually open them — so it can never list a device that
@@ -3928,6 +3990,7 @@ class PaiLive:
                     tg.create_task(self._run_background_monitor())
                     tg.create_task(self._run_proactive_mode())
                     tg.create_task(self._run_autonomous_mind())
+                    tg.create_task(self._run_autonomous_workflows())
                     tg.create_task(self._run_sleep_watch())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())

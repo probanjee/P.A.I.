@@ -128,21 +128,20 @@ LIVE = "live"
 # real quota when they are healthy, and a rung that is down is set aside by the
 # cooldown after one attempt instead of being paid for on every call.
 _LADDERS = {
-    FAST: (LIVE,
-           "gemini-2.5-flash-lite", "gemini-3.5-flash-lite",
-           "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
-           "gemini-2.5-flash", "gemini-3.5-flash",
-           "gemini-3.6-flash", "gemini-3-flash-preview"),
+    FAST: ("gemini-3.1-flash-lite",
+           "gemini-3-flash-preview",
+           LIVE,
+           "gemini-2.5-flash",
+           "gemini-3.5-flash-lite",
+           "gemini-3.5-flash"),
     SMART: (LIVE,
-            "gemini-2.5-flash", "gemini-3.5-flash",
-            "gemini-2.5-flash-lite", "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-flash-latest"),
+            "gemini-2.5-flash", "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite", "gemini-3.5-flash",
+            "gemini-3.5-flash-lite"),
     # Grounded search needs response.candidates[...].grounding_metadata, which a
     # Live turn does not produce. REST only, and it says so rather than silently
     # returning an answer with no sources behind it.
-    SEARCH: ("gemini-2.5-flash", "gemini-3.5-flash", "gemini-2.5-flash-lite",
-             "gemini-flash-latest"),
+    SEARCH: ("gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite"),
 }
 
 # The conversation's own model, and ONE careful fallback behind it.
@@ -309,19 +308,31 @@ def api_key(refresh: bool = False) -> str:
         return _cached_key
 
 
+_client_cache_lock = threading.Lock()
+_CLIENT_CACHE: dict[tuple[str, int], object] = {}
+
+
 def client(timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = ""):
-    """A configured genai.Client with a deadline on it. Raises if there is no
-    key, because a caller that cannot work without one should say so."""
+    """A configured genai.Client with persistent HTTP keep-alive reuse."""
     from google import genai
     from google.genai import types as gtypes
 
     key = key or api_key()
     if not key:
         raise RuntimeError("no Gemini API key is configured")
-    return genai.Client(
-        api_key=key,
-        http_options=gtypes.HttpOptions(timeout=max(MIN_TIMEOUT_MS, int(timeout_ms))),
-    )
+    t_ms = max(MIN_TIMEOUT_MS, int(timeout_ms))
+    ck = (key, t_ms)
+    with _client_cache_lock:
+        cl = _CLIENT_CACHE.get(ck)
+        if cl is None:
+            cl = genai.Client(
+                api_key=key,
+                http_options=gtypes.HttpOptions(timeout=t_ms),
+            )
+            if len(_CLIENT_CACHE) > 8:
+                _CLIENT_CACHE.clear()
+            _CLIENT_CACHE[ck] = cl
+        return cl
 
 
 class _Reply:
@@ -389,7 +400,7 @@ async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> st
 
     cm = cl.aio.live.connect(model=_live_model(),
                              config=gtypes.LiveConnectConfig(**kwargs))
-    session = await asyncio.wait_for(cm.__aenter__(), 30)
+    session = await asyncio.wait_for(cm.__aenter__(), 20)
     try:
         await session.send_client_content(
             turns={"role": "user", "parts": parts}, turn_complete=True)
@@ -400,15 +411,16 @@ async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> st
                 sc = getattr(resp, "server_content", None)
                 if sc and sc.output_transcription and sc.output_transcription.text:
                     chunks.append(sc.output_transcription.text)
+                if sc and getattr(sc, "turn_complete", False):
+                    return
 
         await asyncio.wait_for(drain(), timeout=timeout_s)
-        # The transcription can trail the audio turn by a beat; a short second
-        # drain stops a reply being cut mid-token. chat_takeover learned this
-        # the same way and for the same reason.
-        try:
-            await asyncio.wait_for(drain(), timeout=1.5)
-        except asyncio.TimeoutError:
-            pass
+        # Brief 80 ms grace only if turn_complete raced ahead of final text token.
+        if not chunks:
+            try:
+                await asyncio.wait_for(drain(), timeout=0.15)
+            except asyncio.TimeoutError:
+                pass
         return "".join(chunks).strip()
     finally:
         try:
@@ -490,11 +502,17 @@ def call(contents, tier: str = FAST, config=None,
 
     cl = None
     tried = [m for m in ladder if not _cooling(m)] or list(ladder)
+    t_start = time.perf_counter()
     for model in tried:
         try:
             if model == LIVE:
                 reply = _live_call(contents, config, timeout_ms, resolved_key)
                 if reply is not None:
+                    try:
+                        from core.latency_tracker import get_latency_tracker
+                        get_latency_tracker().record("side_call_ms", (time.perf_counter() - t_start) * 1000.0)
+                    except Exception:
+                        pass
                     return reply
                 raise RuntimeError("the Live turn came back empty")
             if cl is None:
@@ -502,7 +520,13 @@ def call(contents, tier: str = FAST, config=None,
             kwargs = {"model": model, "contents": contents}
             if config is not None:
                 kwargs["config"] = config
-            return cl.models.generate_content(**kwargs)
+            resp_out = cl.models.generate_content(**kwargs)
+            try:
+                from core.latency_tracker import get_latency_tracker
+                get_latency_tracker().record("side_call_ms", (time.perf_counter() - t_start) * 1000.0)
+            except Exception:
+                pass
+            return resp_out
         except Exception as e:
             msg = str(e)
             if is_quota_error(msg):

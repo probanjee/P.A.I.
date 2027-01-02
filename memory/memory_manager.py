@@ -50,6 +50,7 @@ def _empty_memory() -> dict:
         "preferences":   {},
         "projects":      {},
         "relationships": {},
+        "contacts":      {},
         "wishes":        {},
         "notes":         {},
     }
@@ -96,7 +97,7 @@ def set_trim_notifier(fn) -> None:
 def _trim_to_limit(memory: dict) -> dict:
     if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
         return memory
-    entries = _all_entries(memory)
+    entries = [t for t in _all_entries(memory) if not bool(t[2].get("pinned", False))]
     entries.sort(key=lambda t: t[2].get("updated", "0000-00-00"))
     dropped = []
     for cat, key, _ in entries:
@@ -183,6 +184,7 @@ _CATEGORY_LABELS = {
     "preferences":   "Preferences",
     "projects":      "Active projects / goals",
     "relationships": "People in their life",
+    "contacts":      "Contacts / Numbers",
     "wishes":        "Wishes / plans",
     "notes":         "Notes",
 }
@@ -415,11 +417,23 @@ def all_entries_for_ui() -> list[dict]:
     return rows
 
 def remember(key: str, value: str, category: str = "notes") -> str:
-    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    valid = {"identity", "preferences", "projects", "relationships", "contacts", "wishes", "notes"}
     if category not in valid:
         category = "notes"
     update_memory({category: {key: {"value": value}}})
     return f"Remembered: {category}/{key} = {value}"
+
+
+def pin_memory(key: str, category: str = "notes", pinned: bool = True) -> str:
+    valid = {"identity", "preferences", "projects", "relationships", "contacts", "wishes", "notes"}
+    cat = category if category in valid else "notes"
+    memory = load_memory()
+    entry = (memory.get(cat) or {}).get(key)
+    if not isinstance(entry, dict):
+        return f"Not found: {cat}/{key}"
+    entry["pinned"] = bool(pinned)
+    save_memory(memory)
+    return f"{'Pinned' if pinned else 'Unpinned'}: {cat}/{key}"
 
 
 def forget(key: str, category: str = "notes") -> str:
@@ -469,8 +483,9 @@ def save_session_summary(summary: str, language: str = "") -> None:
 
 def pop_last_session() -> dict | None:
     """
-    Return AND remove the most recent session entry.
-    Calling this consumes the entry so it is never repeated in future briefings.
+    Return AND move the most recent active-briefing session entry into
+    long-term ``session_archive`` so it is never repeated in future briefings
+    while still surviving across restarts.
     """
     with _lock:
         if not MEMORY_PATH.exists():
@@ -480,8 +495,13 @@ def pop_last_session() -> dict | None:
             sessions = memory.get("sessions", [])
             if not isinstance(sessions, list) or not sessions:
                 return None
-            entry = sessions.pop()          # remove the last entry
+            entry = sessions.pop()          # remove from unread briefing queue
+            archive = memory.get("session_archive", [])
+            if not isinstance(archive, list):
+                archive = []
+            archive.append(entry)
             memory["sessions"] = sessions
+            memory["session_archive"] = archive[-25:]
             MEMORY_PATH.write_text(
                 json.dumps(memory, indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -490,3 +510,11 @@ def pop_last_session() -> dict | None:
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")
             return None
+
+
+def get_session_archive(limit: int = 8) -> list[dict]:
+    memory = load_memory()
+    arch = memory.get("session_archive") or []
+    sessions = memory.get("sessions") or []
+    merged = [x for x in (list(arch) + list(sessions)) if isinstance(x, dict)]
+    return merged[-max(1, limit):]

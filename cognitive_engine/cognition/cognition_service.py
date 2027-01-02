@@ -31,6 +31,15 @@ class PerpetualCognitionService:
             sync_postgres=sync_postgres,
         )
         self.empathy = EmpathyTracker(state_path=empathy_path)
+        from core.memory_consolidator import MemoryConsolidator
+        isolated_dir = episodes_path.parent if episodes_path is not None else None
+        self.consolidator = MemoryConsolidator(
+            use_global_long_term=(isolated_dir is None),
+            fallback_facts_path=(isolated_dir / "consolidated_facts.json") if isolated_dir is not None else None,
+            guest_facts_path=(isolated_dir / "guest_facts.json") if isolated_dir is not None else None,
+            sync_postgres=sync_postgres,
+            database_url=database_url,
+        )
         self._lock = threading.RLock()
 
     def record_turn(
@@ -66,9 +75,18 @@ class PerpetualCognitionService:
             assistant_emotion=a_emo,
             session_id=session_id,
         )
+        extracted: list[dict[str, Any]] = []
+        if sp == "user":
+            try:
+                extracted = self.consolidator.consolidate_turn(
+                    sp, text, security_mode=security_mode
+                )
+            except Exception:
+                extracted = []
         return {
             "episode": ep,
             "empathy": emp_state.to_dict(),
+            "extracted_facts": extracted,
         }
 
     def recall(
@@ -128,6 +146,17 @@ class PerpetualCognitionService:
         guidance = self.empathy.prompt_guidance()
         if guidance:
             lines.append(guidance)
+
+        if security_mode in _CREATOR_VISIBLE_MODES and not turns:
+            try:
+                from memory.memory_manager import get_session_archive
+                arch = get_session_archive(limit=2)
+                if arch:
+                    lines.append("Previous session continuity:")
+                    for s in arch:
+                        lines.append(f"  - [{s.get('date','')}] {str(s.get('summary') or '')[:160]}")
+            except Exception:
+                pass
 
         if not lines:
             return ""

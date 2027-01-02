@@ -2,9 +2,10 @@
 
 ### The Ultimate Cross-Platform Autonomous Personal AI Assistant — Engineered by Prosun Banerjee
 
-[![Current Build](https://img.shields.io/badge/System%20Build-D.20.1v-purple?style=for-the-badge)](#version-overview)
-[![Core Project](https://img.shields.io/badge/Core%20Project-Pi%20%E2%88%82-blue?style=for-the-badge)](#version-overview)
-[![Security Patch](https://img.shields.io/badge/Security%20Patch-Sys%20Knot%204.0.3--v-emerald?style=for-the-badge)](#security-version-breakdown-sys-knot-403-v)
+[![Current Build](https://img.shields.io/badge/System%20Build-d.23.53.v-purple?style=for-the-badge)](#pai-system-specifications-summary)
+[![Core Project](https://img.shields.io/badge/Core%20Project-Pi--Dell-blue?style=for-the-badge)](#pai-system-specifications-summary)
+[![Security Patch](https://img.shields.io/badge/Security%20Patch-sys.knot.5.2%2Fv-emerald?style=for-the-badge)](#pai-system-specifications-summary)
+[![Update Name](https://img.shields.io/badge/Update%20Name-Pi--Dell%202.2-cyan?style=for-the-badge)](#pai-system-specifications-summary)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](#requirements--os-compatibility)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=for-the-badge)](#requirements--os-compatibility)
 [![Engine](https://img.shields.io/badge/Live%20Engine-Gemini%20Live%20API-4285F4?style=for-the-badge&logo=google&logoColor=white)](#overview)
@@ -14,36 +15,35 @@ A real-time, autonomous voice AI that can hear, see, speak, and control your com
 
 ---
 
-# PAI System Information
+# PAI System Specifications Summary
+=================================
 
-## Version Overview
+This document outlines the specific system parameters defined by the Creator, Prosun Banerjee.
 
-- **Current System Build (Main Version):** `D.20.1v` (the active operational build running PAI)
-- **Core Project Update:** `Pi ∂` (the overarching project architecture and version name)
-- **Active Security Version:** `Sys Knot 4.0.3-v` (the active security patch and firewall integration level)
+- **Current System Build:** `d.23.53.v` — Representing the current determinative build state of the assistant.
+- **Core Project Codename:** `Pi-Dell` — The foundational project designation defining the current operational phase.
+- **Security Patch Status:** `sys.knot.5.2/v` — The current version of the active security patch and firewall integration.
+- **Update Name:** `Pi-Dell 2.2` — The visual and feature release title encompassing the current AI enhancements.
+- **Timestamp:** `2027-01-02 16:53`
 
-## Main System Version Breakdown (D.20.1v)
+## Main System Version Breakdown (d.23.53.v)
 
-`D.20.1v` is the primary system build currently running:
+`d.23.53.v` is the primary system build currently running:
 
-- **D:** Represents the Determinative versioning track, indicating major architectural upgrades.
-- **20:** The 20th major upgrade revision.
-- **1:** The 1st minor upgrade iteration within this cycle.
+- **d:** Represents the Determinative versioning track, indicating major architectural upgrades.
+- **23.53:** The current build revision across the Pi-Dell 2.2 cognitive, latency, telephony, automation, social, sales, and holographic systems.
 - **v:** Indicates standard version identifier.
 
-## Security Version Breakdown (Sys Knot 4.0.3-v)
+## Security Version Breakdown (sys.knot.5.2/v)
 
-`Sys Knot 4.0.3-v` designates the active security patch architecture and firewall integration (analogous to routine monthly OS security updates in platforms like Samsung / Android):
+`sys.knot.5.2/v` designates the active security patch architecture and biometric firewall integration:
 
-- **Sys Knot:** System Knot represents the security patch designation and firewall integration layer, where **Sys** defines internal system architecture and **Knot** specifies the hardened security patch level.
-- **4 (Major):** Indicates the level of system updates, specifically security patch enhancements.
-- **0 (Major Updates):** Number of major architectural revisions in this version.
-- **3 (Minor Updates):** Number of smaller updates, bug fixes, or revisions within this build.
-- **v:** Indicates standard version identifier.
+- **sys.knot:** System Knot represents the security patch designation, `SecurityVault` HMAC integrity manifest (`integrity.sig`), and Creator 3D Face + Passive Voice enforcement.
+- **5.2/v:** Active hardened security patch release encompassing Creator-gated telephony, social publishing, sales ledgers, destructive desktop guardrails, and unattended workflow holds.
 
 ## Security Philosophy
 
-PAI is architected with a primary focus on maximizing data confidentiality and system security, designed to exceed the specific security benchmarks of other personal AI counterparts like Rudra. Upgrades are batched cumulatively for deployment, with a future objective to upgrade to the 'Sys Knot ∇' specification for optimized protection against unauthorized access to confidential files.
+PAI is architected with a primary focus on maximizing data confidentiality and system security, designed to exceed the specific security benchmarks of other personal AI counterparts like Rudra. Upgrades are batched cumulatively for deployment under Creator biometric custody.
 
 ---
 
@@ -634,6 +634,112 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
   - `pytest` (`test_holo_cognitive_widgets.py` + `test_cognitive_c1..c4.py` + `test_visual_phase1.py`): **`28/28 passed`** (`50.10 s`, exit `0`).
   - Core unit suites: `test_auto_reply` (`15/15`, exit `0`), `test_intel_dashboard` (`5/5`, exit `0`), `test_leetcode_solver` (`4/4`, exit `0`), `test_name_guard` (`5/5`, exit `0`), `test_whatsapp_fix` (`4/4`, exit `0`), `test_wake_fix` (`10/10 OK`, pre-existing PySide6 `HoloWorldClockWidget` teardown exit `-1073740940` after `OK`).
   - `ActionRegistry`: **`28 active`** actions. `SecurityVault`: **`71` signed files**, verified `status: ok`.
+
+---
+
+## Apex Autonomy Update v2.0
+
+### Phase 1 — Latency Optimization Core & Telemetry
+- **What Changed & Why:**
+  - Eliminated hidden bottlenecks across side-calls, offline Ollama inference, Live audio framing, and repetitive local actions:
+    - Added [`core/latency_tracker.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/latency_tracker.py) for rolling thread-safe ms telemetry (`side_call_ms`, `offline_ttfa_ms`, `live_ttfa_ms`, `fast_path_ms`, `discovery_ms`).
+    - Added [`core/fast_router.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/fast_router.py) (`<100 ms` local intent router for unambiguous volume/mute/brightness/window/media/studio/open-app commands with `SecurityManager` enforcement).
+    - Hardened [`core/gemini.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/gemini.py): added persistent `genai.Client` connection pooling, removed deprecated `404` models (`gemini-2.5-flash-lite`, `gemini-2.0-flash`), promoted healthy REST `gemini-3.1-flash-lite` ahead of Live fallback, and fixed `_live_turn()` to exit immediately on `sc.turn_complete` without the `1.5 s` trailing drain.
+    - Updated [`memory/config_manager.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/memory/config_manager.py) & [`core/prompt.txt`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/prompt.txt): enabled Aggressive Live Voice Tuning (`turn_tuning.enabled=True`, `silence_ms=320`, `end_sensitivity="high"`, `proactive_audio=False`, `thinking_enabled=False`) and compacted system instructions while keeping all name-guard/safety clauses intact.
+    - Upgraded [`core/ollama_offline.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/ollama_offline.py): added background warmup (`keep_alive="10m"`), `/api/chat` token streaming into progressive sentence/clause SAPI TTS synthesis chunks, and `0.32 s` offline VAD endpointing.
+    - Updated [`main.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/main.py) & [`core/action_loader.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/action_loader.py): halved audio `CHUNK_SIZE` (`1024 -> 512`), flushed initial speech onset bursts at `2304` bytes (`~48 ms`) instead of `9600` bytes (`200 ms`), wired `try_fast_route` cleanly, and parallelized AST action pre-verification.
+- **Problems, Bugs & Fixes:**
+  1. *`test_name_guard` Substring Regression on Compact `prompt.txt`:* Shortening the Prosenjit guard sentence during prompt compression initially threatened `test_name_guard.py:160` (`assertIn("cannot tolerate such behavior", prompt_txt)`). **Fix:** Kept the exact phrase verbatim in `core/prompt.txt` and verified `test_name_guard.py` passes cleanly.
+  2. *Ollama `num_ctx` Warmup Mismatch Reloads (`~9.4 s`):* Passing `"num_ctx": 2048` in `_stream_ollama` while `_warmup_model` sent `"prompt": ""` without matching options caused Ollama to reload `llama3:latest` (`4.4 GB`) on Turn 1. **Fix:** Switched `_warmup_model` to `/api/chat` (`num_predict=1`), matched default `num_ctx` options identically, and added first-clause chunk splitting (`_CLAUSE_SPLIT_RE`) so TTS begins speaking before long single-sentence outputs finish.
+  3. *Cloud Live External Floor & `pycaw` Cold Import:* `unmute audio` hit a `791 ms` cold `pycaw`/`comtypes` import on first run before settling to `80.0 ms` warm, while cloud Gemini Live carries an external server RTT floor (`~794 ms` TTFA). Both measurements are recorded cleanly.
+- **Measured Benchmarks & Verification (`tests/test_latency_v2.py` + regression):**
+  - `gemini.call` (`FAST`): **`5266.9 ms` → `1258.3 ms` cold (`76.1%` faster) / `356.8 ms` warm pooled (`93.2%` faster)**
+  - `OllamaOfflineEngine` (`llama3:latest`, CPU RAM alongside ComfyUI): **`10483.7 ms` cold / `~4470 ms` warm non-stream → `1523.7 ms` warm streamed TTFA (`66%–85.5%` faster)**
+  - `fast_route` local OS command: **`~1800 ms` LLM round-trip → `80.0 ms` warm (`95.5%` faster)**
+  - Tests: `tests/test_latency_v2.py`, `tests/test_name_guard.py`, `tests/test_auto_reply.py` → **`25/25 passed`** (`2.40 s`, exit `0`).
+
+### Phase 2 — Hardened Persistent Memory & Auto-Consolidator
+- **What Changed & Why:**
+  - Upgraded P.A.I. from manual-only `save_memory` calls to continuous cross-restart memory extraction and Postgres persistence across both online and offline modes:
+    - Added [`CognitiveMemoryFact`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/cognition/models.py) SQLAlchemy table (`cognitive_memory_facts`) inside [`models.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/cognition/models.py) with pinned-entry protection and confidence/source tracking.
+    - Created [`core/memory_consolidator.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/memory_consolidator.py) (`extract_facts_from_text`, `MemoryConsolidator`): runs `<2 ms` deterministic turn extraction (preferences, projects, contacts/phones, identity, relationships, goals), async end-of-session AI extraction (`consolidate_session_ai`), strict privacy separation (`creator` vs `guest_facts.json` in `normal` mode), and pinning/editing helpers.
+    - Updated [`memory/memory_manager.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/memory/memory_manager.py): added `"contacts"` category, `pin_memory()`, pinned-item exemption inside `_trim_to_limit()`, and changed `pop_last_session()` to archive popped session summaries into `session_archive` (`get_session_archive`) instead of permanently deleting conversation history.
+    - Wired consolidator hooks cleanly into [`cognitive_engine/cognition/cognition_service.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/cognition/cognition_service.py) (with hermetic temp-path isolation for tests), [`core/ollama_offline.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/ollama_offline.py) (`set_cognition_hook` respecting `security_mode`), and [`main.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/main.py) (`_save_session_summary` no longer drops 1–2 turn sessions).
+- **Problems, Bugs & Fixes:**
+  1. *Silent Regex PatternError Swallowed on Phone Contact Extraction:* Using `r'[\\s\\-()]'` inside `_EXTRACT_RULES` lambda strings compiled `\ - (` as an invalid ASCII character range (`re.PatternError`), causing contact phone numbers to silently fail extraction. **Fix:** Extracted `_clean_phone()` helper cleanly outside regex f-strings.
+  2. *Test Pollution & Guest Privilege Leak Guard:* Unisolated `PerpetualCognitionService` or offline hooks could have leaked test strings or normal-user chats into Creator's `long_term.json`. **Fix:** Isolated test temp directories automatically in `PerpetualCognitionService.__init__` and injected `security_mode_fn` via `set_cognition_hook`.
+- **Verification (`tests/test_persistent_memory_v2.py` + `C1` + `Phase 1`):**
+  - `pytest`: **`13/13 passed`** (`2.73 s`, exit `0`), including live PostgreSQL `cognitive_memory_facts` verification and cold-restart recall checks.
+
+### Phase 3 — Real Phone Calls (Zero-Cost Android ADB + Bluetooth HFP & Multilingual Voice)
+- **What Changed & Why:**
+  - Enabled genuine zero-cost live voice calls using Creator's paired Android phone/SIM + Bluetooth Hands-Free Profile (`bthhfenum.sys`):
+    - Installed official Google Android SDK `platform-tools` (`adb.exe` v37.0.3) locally under `%LOCALAPPDATA%\PAI\platform-tools` and installed free `edge-tts` into `.venv`.
+    - Added [`CallTranscriptRecord`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/cognition/models.py) SQLAlchemy table (`call_transcript_records`) inside `CognitiveBase`.
+    - Created [`core/telephony/`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/__init__.py): [`android_hfp_bridge.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/android_hfp_bridge.py) (hardware preflight, ADB dial/endcall/call-state polling, Windows HFP `sounddevice` bidirectional audio, multilingual `edge-tts`/SAPI speech), [`mail_alert_watcher.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/mail_alert_watcher.py) (read-only Gmail shortlist/interview parser extracting `company_name` & `job_role`), and [`call_session.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/call_session.py) (`MultilingualCallEngine`: English Turn 1 opener across `boss_checkin` / `project_update` / `mail_shortlist` / `third_party_relay`, callee language detection, adaptive multi-turn conversation, Postgres + JSON call logging).
+    - Added [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) (`TOOL` v2.0.0) and registered `"phone_call"` inside `CREATOR_ONLY_TOOLS` in [`core/security.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/security.py), enforcing `confirm.py` Creator approval before any cellular dial.
+- **Problems, Bugs & Fixes:**
+  1. *`SecurityManager.is_tool_allowed()` Keyword Argument `TypeError`:* Calling `is_tool_allowed(tool_name, parameters=...)` in `actions/phone_call.py` and `core/fast_router.py` crashed on `SecurityManager.is_tool_allowed(tool_name)` (1-arg signature previously masked by `MagicMock` in unit test). **Fix:** Updated both call sites to pass 1 positional argument and upgraded `tests/test_latency_v2.py` to verify against real `SecurityManager` instances.
+  2. *Interview Role Regex Stopping Early on `"the"`:* `_ROLE_RE` matched `"the"` before `"role of <title>"` when `re.I` was enabled. **Fix:** Rewrote `_ROLE_RE` with explicit `"role|position of"` and `"shortlisted ... for"` alternation groups cleanly extracting multi-word job titles (e.g., `Robotics AI Engineer`).
+- **Verification (`tests/test_telephony_v2.py` + Phase 1–2 suites):**
+  - `pytest`: **`13/13 passed`** (`4.02 s`, exit `0`), live `ActionRegistry` confirmed **`29 active`** tools (`phone_call` loaded). Preflight honestly reports missing paired Android phone/HFP audio until physical device is paired.
+
+### Phase 4 — Autonomous Multi-Step Desktop Control (`Observe -> Plan -> Act -> Verify`)
+- **What Changed & Why:**
+  - Replaced blind one-shot clicks/keystrokes with a closed-loop Windows automation agent:
+    - Created [`core/desktop_agent.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/desktop_agent.py): fast `<15 ms` Win32 `EnumWindows` discovery, depth-3 `pywinauto` UIA tree control inspection (`Button`, `Edit`, `Document`, `MenuItem`, etc. with exact centers), bounded `Observe -> Plan -> Act -> Verify` loop (`Gemini FAST` with local `Qwen2.5-VL 3B` fallback), UIA text/screen-delta verification after every action, live trace recording, and `ESC`/abort flag support.
+    - Upgraded [`actions/computer_control.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/computer_control.py) (`TOOL` v2.0.0) with `inspect_ui`, `run_task`, and `abort_task` actions plus explicit `SecurityManager` Creator-tier checks.
+- **Problems, Bugs & Fixes:**
+  1. *High-Risk Guard Missed `"Submit Payment"` Form Buttons:* Initial `_HIGH_RISK_RE` only matched `"submit order"` and omitted `"payment"` / `"submit payment"`. **Fix:** Expanded pattern to catch `payment`, `pay now`, `place order`, and `submit (payment|order|form)` cleanly behind `confirm.py`.
+- **Verification (`tests/test_desktop_agent_v2.py` + Phases 1–3 suites):**
+  - `pytest`: **`17/17 passed`** (`10.09 s`, exit `0`).
+
+### Phase 5 — Unified Social Media Manager
+- **What Changed & Why:**
+  - Built native multi-platform campaign planning, scheduling, ComfyUI SDXL asset linking, and analytics across Instagram, Facebook, LinkedIn, X, YouTube, and Local Studio:
+    - Added [`SocialCampaign`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/social/models.py), `SocialPost`, and `SocialMetricRecord` tables under `CognitiveBase`.
+    - Created [`cognitive_engine/social/engine.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/social/engine.py) (`SocialMediaEngine`): AI/template campaign planner, future schedule queue, `VisualOrchestrator` SDXL asset attachment (`ZERO_COST_MODE`), CSV engagement importer (`ER%` / `CTR%`), and confirmation-gated `publish_post()` (`confirm.py` draft review before official API publish or pre-filled Playwright/browser composer fallback without fake "published" claims).
+    - Added [`actions/social_manager.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/social_manager.py) (`TOOL` v2.0.0) and added `"social_manager"` to `CREATOR_ONLY_TOOLS`.
+- **Problems, Bugs & Fixes:**
+  1. *Honest Publishing State When Platform OAuth Tokens Are Absent:* Rather than marking posts `published` without live platform API credentials, unauthenticated channels explicitly open the authenticated browser composer with approved draft copy and mark state as `composer_ready`.
+- **Verification (`tests/test_social_v2.py` + Phases 1–4 suites):**
+  - `pytest`: **`21/21 passed`** (`10.90 s`, exit `0`), including Postgres campaign/post round-trip and CSV metrics analytics.
+
+### Phase 6 — Sales Tracking & Automatic Insights Engine
+- **What Changed & Why:**
+  - Built automated pipeline analytics, multi-format ingestion, and ML anomaly detection:
+    - Added [`SalesRecord`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/sales/models.py) and `SalesInsight` SQLAlchemy tables under `CognitiveBase`.
+    - Created [`cognitive_engine/sales/engine.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/sales/engine.py) (`SalesIntelligenceEngine`, `extract_order_from_email`): ingests CSV/XLSX (`pandas`/`openpyxl`), JSON ledgers, and read-only Gmail payment receipts (`gmail_channel`), calculates net won revenue, AOV, conversion win rate, period growth velocity, top SKU/channel, and `scikit-learn` `IsolationForest` anomaly spikes/drops without fabricating data when empty.
+    - Added [`actions/sales_tracker.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/sales_tracker.py) (`TOOL` v2.0.0) and added `"sales_tracker"` to `CREATOR_ONLY_TOOLS`.
+- **Verification (`tests/test_sales_v2.py` + Phases 1–5 suites):**
+  - `pytest`: **`24/24 passed`** (`11.29 s`, exit `0`), including live Postgres persistence and `IsolationForest` anomaly detection on test sales ledgers.
+
+### Phase 7 — Autonomous Workflows, Native Holographic Operations Deck (`OPS.06`) & Final Release Validation
+- **What Changed & Why:**
+  - Completed unattended workflow automation and unified all v2.0 operations inside P.A.I.'s native PyQt6 HUD (zero HTML/localhost interfaces):
+    - Created [`cognitive_engine/workflows/`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/workflows/__init__.py): [`models.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/workflows/models.py) (`AutonomousWorkflowJob` under `CognitiveBase`), [`presence.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/workflows/presence.py) (`PresenceDetector` combining Win32 `GetLastInputInfo`, security lock, and optional webcam check), and [`engine.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/workflows/engine.py) (`AutonomousWorkflowEngine`: `Research -> Draft -> Review -> Schedule`, strictly holding outbound calls/posts/emails at `awaiting_approval` until Creator biometric return).
+    - Added [`actions/autonomous_workflows.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/autonomous_workflows.py) (`TOOL` v2.0.0) and registered `"autonomous_workflows"` inside `CREATOR_ONLY_TOOLS` in [`core/security.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/security.py).
+    - Created [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) (`HoloOpsWidget`, `code_tag="OPS.06"`): 6-tab Stark holographic deck (`CALLS`, `MEMORY`, `CONTROL`, `SOCIAL`, `SALES` with custom `QPainter` sparkline chart `_SalesSparklineChart`, `AUTOPILOT`) with Creator biometric redaction and live latency badge.
+    - Wired `⚡ OPS` header toggle, `_ops_open_sig` / `_ops_refresh_sig`, `PaiUI.open_ops_deck()` / `refresh_ops_deck()`, and background `_run_autonomous_workflows()` loop cleanly in [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) and [`main.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/main.py).
+    - Added [`tests/test_workflows_holo_v2.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_workflows_holo_v2.py) and re-signed [`PAI/config/biometrics/integrity.sig`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/config/biometrics/integrity.sig) (`80` signed files).
+- **Problems, Bugs & Fixes:**
+  1. *`HoloFloatWidget` Internal Palette Helper Naming (`_pal` vs `_full_pal`):* `holo_ops_widget.py` initially imported `_pal` instead of `_full_pal` from `core/holo_widgets.py`, raising `ImportError` on test collection. **Fix:** Imported `_full_pal` cleanly matching `HoloSovereignWidget`.
+  2. *Social Metrics Right-Edge Label Clipping (`OPS.06 SOCIAL` Tab):* `_soc_perf_lbl` omitted `setWordWrap(True)`, clipping `| Top: youtube` at the right edge of the holographic card. **Fix:** Enabled `setWordWrap(True)` and re-verified clean 2-line wrapping on offscreen render.
+  3. *Leftmost Regex Alternation Leaving `"role of "` in Parsed Interview Role:* `_ROLE_RE` matched `shortlisted you for the` before checking `role of`, returning `"role of Robotics AI Engineer"`. **Fix:** Incorporated `(?:(?:role|position)\s+of\s+)?` directly inside the left alternation arm so `"Robotics AI Engineer"` extracts cleanly.
+- **Final Verified Release Gate (`Apex Autonomy Update v2.0`):**
+  - `v2.0 Phases 1–7` (`test_latency_v2`, `test_persistent_memory_v2`, `test_telephony_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_workflows_holo_v2`): **`28/28 passed`** (`11.16 s`, exit `0`; re-verified `test_telephony_v2` `4/4 passed` in `4.04 s` after final regex fix).
+  - `Holo Cognitive + Visual + C1–C4` (`test_holo_cognitive_widgets` + `test_cognitive_c1..c4` + `test_social..workflows`): **`32/32 passed`** (`51.83 s`, exit `0`).
+  - `Visual Engine Phase 1`: **`7/7 passed`** (`3.55 s`, exit `0`).
+  - `Core Regression Suites` (`test_auto_reply`, `test_intel_dashboard`, `test_leetcode_solver`, `test_name_guard`, `test_whatsapp_fix`): **`33/33 passed`** (`11.97 s`, exit `0`).
+  - `test_wake_fix.py` standalone: **`10/10 OK`** (`6.399 s`).
+  - `ActionRegistry`: **`32 active`** actions; `PluginRegistry`: **`3 active`** plugins; `SecurityVault`: **`80` signed files**, verified `status: ok`.
+
+### Pi-Dell 2.2 Specification & HUD Build Sync (`2027-01-02 16:53`)
+- **What Changed & Why:**
+  - Synchronized P.A.I.’s live HUD version badge, window metadata, holographic deck status bar, and README specifications to the Creator’s active release metadata:
+    - Updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.53.v"`, `APP_PROTOCOL = "sys.knot.5.2/v"`, `APP_CODENAME = "Pi-Dell"`, `APP_UPDATE = "Pi-Dell 2.2"`, `APP_BUILD_TIME = "2027-01-02 16:53"`) and added structured tooltip metadata on the top-left HUD build label + window title.
+    - Updated [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) status footer (`OPS.06 READY | d.23.53.v | Pi-Dell 2.2 | sys.knot.5.2/v`).
+    - Replaced legacy `D.20.1v` / `Pi ∂` / `Sys Knot 4.0.3-v` header badges in `PAI/README.md` with the `# PAI System Specifications Summary` (`d.23.53.v` / `Pi-Dell` / `sys.knot.5.2/v` / `Pi-Dell 2.2` / `2027-01-02 16:53`).
 
 ---
 

@@ -58,6 +58,10 @@ CREATOR_ONLY_TOOLS: frozenset[str] = frozenset({
     "shutdown_pai",
     "dev_mode",
     "iot_hub",
+    "phone_call",
+    "social_manager",
+    "sales_tracker",
+    "autonomous_workflows",
 })
 
 

@@ -1,5 +1,33 @@
 [
   {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\system_specs.txt",
+    "name": "system_specs.txt",
+    "kind": "file",
+    "label": "system_specs.txt",
+    "created_at": "2027-01-02T16:54:40"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\cybernetic_reactor_core_20270102_165001.png",
+    "name": "cybernetic_reactor_core_20270102_165001.png",
+    "kind": "visual_image",
+    "label": "cybernetic reactor core",
+    "created_at": "2027-01-02T16:50:35"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\hyper_realistic_holographic_interfac_20270102_164905.png",
+    "name": "hyper_realistic_holographic_interfac_20270102_164905.png",
+    "kind": "visual_image",
+    "label": "hyper-realistic holographic interface element, glowing cyan ",
+    "created_at": "2027-01-02T16:49:44"
+  },
+  {
+    "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\memory_files.txt",
+    "name": "memory_files.txt",
+    "kind": "file",
+    "label": "memory_files.txt",
+    "created_at": "2027-01-02T16:08:48"
+  },
+  {
     "path": "C:\\Users\\prosu\\OneDrive\\Desktop\\PaiProjects\\HoloImages\\make_mark_85_helmet_20270102_013240.png",
     "name": "make_mark_85_helmet_20270102_013240.png",
     "kind": "visual_image",

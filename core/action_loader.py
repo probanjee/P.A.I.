@@ -274,16 +274,21 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
     Import/validation errors and name collisions are logged and skipped — they
     NEVER raise out of this function.
     """
+    from concurrent.futures import ThreadPoolExecutor
+    import time as _t_mod
+
+    t0 = _t_mod.perf_counter()
     reserved = reserved_names or set()
     actions_dir.mkdir(parents=True, exist_ok=True)
     valid: dict[str, ActionRecord] = {}
     all_records: list[ActionRecord] = []
 
     files = sorted(actions_dir.glob("*.py"), key=lambda p: p.name)  # deterministic order
-    for path in files:
-        if path.name.startswith("_"):
-            continue
-        ok_pre, pre_err, meta = _verify_action_file(path)
+    candidates = [p for p in files if not p.name.startswith("_")]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        prechecks = list(pool.map(_verify_action_file, candidates))
+
+    for path, (ok_pre, pre_err, meta) in zip(candidates, prechecks):
         if not ok_pre:
             if not pre_err:
                 continue   # helper/capture-only module — skip without importing
@@ -333,5 +338,10 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
 
     registry = ActionRegistry(valid, logger)
     registry._all_records = all_records
+    try:
+        from core.latency_tracker import get_latency_tracker
+        get_latency_tracker().record("discovery_ms", (_t_mod.perf_counter() - t0) * 1000.0)
+    except Exception:
+        pass
     logger(f"Action discovery complete: {len(valid)} active.")
     return registry

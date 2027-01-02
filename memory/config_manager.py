@@ -156,34 +156,32 @@ def save_hud_style(style: str) -> None:
 # if a future model dislikes one of these, set it back and nothing else changes.
 
 def get_thinking_enabled() -> bool:
-    """Whether the Live model may spend tokens thinking before it answers.
+    """Whether the Live model may spend tokens thinking before answering.
 
-    Enabled by default so PAI can reason independently before responding.
+    Disabled by default under Aggressive Latency Mode so first audio arrives
+    immediately without thinking deliberation delay.
     """
-    return bool(load_api_keys().get("thinking_enabled", True))
+    return bool(load_api_keys().get("thinking_enabled", False))
 
 
 def save_thinking_enabled(enabled: bool) -> None:
     _save_flag("thinking_enabled", enabled)
 
 
+def get_aggressive_latency_mode() -> bool:
+    """Master toggle for low-latency tuning (endpointing, proactive override, local fast-path)."""
+    return bool(load_api_keys().get("aggressive_latency_mode", True))
+
+
+def save_aggressive_latency_mode(enabled: bool) -> None:
+    _save_flag("aggressive_latency_mode", enabled)
+
+
 def get_turn_tuning() -> dict:
-    """How eagerly the server decides you have stopped speaking.
-
-    OFF by default, and that default was earned. Cutting turns shorter looks
-    like a free speed win and is not: proactive audio has to judge whether an
-    utterance was even addressed to the assistant, and a turn clipped early
-    gives it less to judge, so it stays quiet — and the reply to your first
-    sentence only arrives once your second one has given it enough context.
-    That reads as the assistant being a turn behind, which is far worse than
-    the fraction of a second the tuning saves.
-
-    Turn it on with "turn_tuning": {"enabled": true} if your own microphone and
-    speaking pace suit it. `silence_ms` is the one that is felt: the pause the
-    server sits through before accepting your turn is over.
-    """
+    """How eagerly the server decides you have stopped speaking."""
     cfg = load_api_keys().get("turn_tuning")
     cfg = cfg if isinstance(cfg, dict) else {}
+    aggr = get_aggressive_latency_mode()
 
     def _int(key, default, lo, hi):
         try:
@@ -192,12 +190,11 @@ def get_turn_tuning() -> dict:
             return default
 
     return {
-        "enabled":    bool(cfg.get("enabled", False)),
-        "silence_ms": _int("silence_ms", 550, 200, 3000),
-        "prefix_ms":  _int("prefix_ms", 150, 0, 1000),
-        # "high" = quicker to decide speech has ended.
+        "enabled":           bool(cfg.get("enabled", aggr)),
+        "silence_ms":        _int("silence_ms", 320 if aggr else 550, 200, 3000),
+        "prefix_ms":         _int("prefix_ms", 100 if aggr else 150, 0, 1000),
         "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
-        "start_sensitivity": str(cfg.get("start_sensitivity", "default")).lower(),
+        "start_sensitivity": str(cfg.get("start_sensitivity", "high" if aggr else "default")).lower(),
     }
 
 
@@ -217,16 +214,12 @@ def save_turn_tuning(values: dict) -> None:
 
 
 def get_proactive_audio_enabled() -> bool:
-    """Whether the model gets to decide an utterance was not aimed at it and
-    stay quiet.
+    """Whether server-side proactive gating waits to judge address intent.
 
-    On by default — it is what stops the assistant answering the room. But it
-    is also the first thing to switch off if replies ever seem to arrive a turn
-    late: what looks like lag is usually the model having judged your previous
-    sentence as not addressed to it, and only changing its mind once the next
-    one arrives.
+    Disabled by default under Aggressive Latency Mode to eliminate hesitation
+    delays; wake-word gating handles unintended background speech locally.
     """
-    return bool(load_api_keys().get("proactive_audio", True))
+    return bool(load_api_keys().get("proactive_audio", False))
 
 
 def save_proactive_audio_enabled(enabled: bool) -> None:

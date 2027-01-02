@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -42,6 +42,38 @@ class CognitiveWorkingState(CognitiveBase):
     empathy_state_json: Mapped[dict] = mapped_column(JSON, default=dict)
     turn_count: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class CognitiveMemoryFact(CognitiveBase):
+    __tablename__ = "cognitive_memory_facts"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    security_mode: Mapped[str] = mapped_column(String(32), default="creator", index=True)
+    category: Mapped[str] = mapped_column(String(48), default="notes", index=True)
+    fact_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    fact_value: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, default=0.9)
+    source: Mapped[str] = mapped_column(String(32), default="auto_turn")
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class CallTranscriptRecord(CognitiveBase):
+    __tablename__ = "call_transcript_records"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    contact_name: Mapped[str] = mapped_column(String(128), default="Boss")
+    phone_number: Mapped[str] = mapped_column(String(40), default="")
+    scenario: Mapped[str] = mapped_column(String(48), default="boss_checkin")
+    transport: Mapped[str] = mapped_column(String(48), default="android_adb_hfp")
+    status: Mapped[str] = mapped_column(String(32), default="prepared", index=True)
+    initial_language: Mapped[str] = mapped_column(String(32), default="English")
+    detected_language: Mapped[str] = mapped_column(String(32), default="English")
+    transcript_json: Mapped[list] = mapped_column(JSON, default=list)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 def ensure_cognitive_tables(database_url: str | None = None) -> bool:

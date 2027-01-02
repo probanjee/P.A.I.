@@ -361,6 +361,7 @@ def computer_control(
     response=None,
     player=None,
     session_memory=None,
+    security_manager=None,
 ) -> str:
     """
     Dispatch table for all computer control actions.
@@ -409,6 +410,11 @@ def computer_control(
 
     if not action:
         return "No action specified for computer_control."
+
+    if security_manager is not None:
+        ok_sec, sec_msg = security_manager.is_tool_allowed("computer_control")
+        if not ok_sec:
+            return sec_msg
 
     if player:
         player.write_log(f"[Computer] {action}")
@@ -492,6 +498,41 @@ def computer_control(
         if action == "focus_window":
             return _focus_window(params.get("title", ""))
 
+        if action == "inspect_ui":
+            from core.desktop_agent import inspect_active_ui
+            obs = inspect_active_ui()
+            ctrls = ", ".join(
+                f"[{c['type']}] {c['name'] or c['automation_id']}@({c['cx']},{c['cy']})"
+                for c in (obs.get("controls") or [])[:15]
+            )
+            return (
+                f"Active window: {obs['foreground'].get('title')!r} | "
+                f"Visible windows: {obs['window_count']} | Controls: {ctrls or '(none)'}"
+            )
+
+        if action == "abort_task":
+            from core.desktop_agent import abort_desktop_agent
+            return abort_desktop_agent()
+
+        if action == "run_task":
+            from core.desktop_agent import AutonomousDesktopAgent
+            goal = str(params.get("goal") or params.get("description") or "").strip()
+            steps = params.get("steps")
+            if not goal and not steps:
+                return "Provide 'goal' (natural language task) or explicit 'steps' for run_task."
+            agent = AutonomousDesktopAgent(
+                on_step=(lambda ev: player.write_log(
+                    f"[DesktopAgent #{ev.get('step')}] {ev.get('action')} -> {'OK' if ev.get('verified') else 'UNVERIFIED'}"
+                )) if (player and hasattr(player, "write_log")) else None
+            )
+            res = agent.run_task(
+                goal or "Execute structured desktop task",
+                steps=steps if isinstance(steps, list) else None,
+                max_steps=int(params.get("max_steps") or 12),
+                confirm_risk=bool(params.get("confirm_risk", True)),
+            )
+            return f"Desktop task {res['summary']}"
+
         if action == "random_data":
             dt     = params.get("type", "name")
             result = _random_data(dt)
@@ -517,15 +558,23 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_control",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "security_tier": "creator",
-    "description": "Direct computer control: type, click, hotkeys, scroll, move mouse, screenshots, find elements on screen.",
+    "description": "Direct and autonomous multi-step computer control: inspect live UIA tree, run Observe->Plan->Act->Verify tasks, click, type, hotkeys, scroll, screenshots, find elements on screen.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+                "description": "inspect_ui | run_task | abort_task | type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | screen_find | screen_click | random_data | user_data"
+            },
+            "goal": {
+                "type": "STRING",
+                "description": "Multi-step desktop task goal for run_task (e.g. 'Open Notepad and write meeting summary')"
+            },
+            "max_steps": {
+                "type": "INTEGER",
+                "description": "Max autonomous steps for run_task (default 12)"
             },
             "text": {
                 "type": "STRING",

@@ -241,6 +241,9 @@ class _PersistentPSWorker:
             self._stop_locked()
 
 
+_HTTP_SESSION = requests.Session()
+
+
 def _pcm16_to_wav_b64(pcm: np.ndarray, sr: int = _SAMPLE_RATE) -> str:
     arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
     buf = io.BytesIO()
@@ -253,6 +256,8 @@ def _pcm16_to_wav_b64(pcm: np.ndarray, sr: int = _SAMPLE_RATE) -> str:
 
 
 _TOOL_TAG_RE = re.compile(r"\[TOOL_CALL\](.*?)\[/TOOL_CALL\]", re.DOTALL | re.IGNORECASE)
+_SENT_SPLIT_RE = re.compile(r"(.+?(?:[.!?]+(?:\s+|$)|\n+))", re.DOTALL)
+_CLAUSE_SPLIT_RE = re.compile(r"(.{24,}?[,:;—–]+(?:\s+|$))", re.DOTALL)
 
 
 class OllamaOfflineEngine:
@@ -291,6 +296,8 @@ class OllamaOfflineEngine:
 
         self._stt = _PersistentPSWorker(_SAPI_DICTATION_PS)
         self._tts = _PersistentPSWorker(_SAPI_TTS_PS)
+        self._cognition = None
+        self._security_mode_fn: Callable[[], str] = lambda: "creator"
 
         self._mic_stream = None
         self._mic_q: queue.Queue = queue.Queue(maxsize=256)
@@ -305,6 +312,11 @@ class OllamaOfflineEngine:
     @property
     def active(self) -> bool:
         return self._active
+
+    def set_cognition_hook(self, cognition, security_mode_fn: Callable[[], str] | None = None) -> None:
+        self._cognition = cognition
+        if security_mode_fn is not None:
+            self._security_mode_fn = security_mode_fn
 
     @property
     def model(self) -> str:
@@ -329,7 +341,24 @@ class OllamaOfflineEngine:
         if not (self._is_wake_enabled() and not self._is_awake()):
             self._stt.start()
         self._start_mic()
+        threading.Thread(target=self._warmup_model, args=(model,), daemon=True, name="OllamaWarmup").start()
         return True, model
+
+    def _warmup_model(self, model: str) -> None:
+        try:
+            _HTTP_SESSION.post(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "."}],
+                    "keep_alive": "10m",
+                    "stream": False,
+                    "options": {"num_predict": 1},
+                },
+                timeout=20,
+            )
+        except Exception:
+            pass
 
     def stop(self) -> None:
         self._active = False
@@ -347,6 +376,15 @@ class OllamaOfflineEngine:
             self._mic_stream = None
         self._stt.stop()
         self._tts.stop()
+        if self._model:
+            try:
+                _HTTP_SESSION.post(
+                    f"{OLLAMA_BASE_URL}/api/generate",
+                    json={"model": self._model, "prompt": "", "keep_alive": "30s", "stream": False},
+                    timeout=2,
+                )
+            except Exception:
+                pass
 
     def interrupt(self) -> None:
         self._speak_stop.set()
@@ -432,14 +470,14 @@ class OllamaOfflineEngine:
             self._speech_frames.append(sub.copy())
             self._silence_secs += _SUBFRAME_SECS
             total = len(self._speech_frames) * _SUBFRAME_SECS
-            if self._silence_secs >= 0.65 or total >= 8.0:
+            if self._silence_secs >= 0.32 or total >= 7.0:
                 frames = self._speech_frames
                 v_secs = self._voiced_secs
                 self._speech_frames = []
                 self._speech_active = False
                 self._voiced_secs = 0.0
                 self._silence_secs = 0.0
-                if v_secs >= 0.30 and frames:
+                if v_secs >= 0.25 and frames:
                     audio = np.concatenate(frames)
                     threading.Thread(
                         target=self._transcribe_and_reply, args=(audio,),
@@ -460,25 +498,73 @@ class OllamaOfflineEngine:
         self.handle_user_text(text)
 
     def _raw_ollama(self, messages: list[dict[str, str]]) -> str:
-        r = requests.post(
+        r = _HTTP_SESSION.post(
             f"{OLLAMA_BASE_URL}/api/chat",
             json={
                 "model": self._model,
                 "messages": messages,
                 "stream": False,
-                "options": {"temperature": 0.65, "num_predict": 260},
+                "keep_alive": "10m",
+                "options": {"temperature": 0.65, "num_predict": 220},
             },
             timeout=60,
         )
         r.raise_for_status()
         return str((r.json().get("message") or {}).get("content") or "").strip()
 
-    def chat(self, user_text: str) -> str:
-        """Query local Ollama /api/chat and run optional local [TOOL_CALL] dispatches."""
+    def _stream_ollama(self, messages: list[dict[str, str]], on_chunk: Callable[[str], None] | None = None) -> str:
+        """Stream Ollama tokens live, invoking ``on_chunk`` on completed clauses/sentences."""
+        parts: list[str] = []
+        buf = ""
+        in_tool = False
+        first_chunk_pending = True
+        with _HTTP_SESSION.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json={
+                "model": self._model,
+                "messages": messages,
+                "stream": True,
+                "keep_alive": "10m",
+                "options": {"temperature": 0.65, "num_predict": 220},
+            },
+            stream=True,
+            timeout=60,
+        ) as rs:
+            rs.raise_for_status()
+            for raw_line in rs.iter_lines():
+                if not raw_line:
+                    continue
+                obj = json.loads(raw_line)
+                tok = str((obj.get("message") or {}).get("content") or "")
+                if not tok:
+                    continue
+                parts.append(tok)
+                if on_chunk is not None:
+                    buf += tok
+                    if "[TOOL_CALL" in buf.upper():
+                        in_tool = True
+                    if not in_tool:
+                        while True:
+                            m = _SENT_SPLIT_RE.match(buf)
+                            if not m and first_chunk_pending:
+                                m = _CLAUSE_SPLIT_RE.match(buf)
+                            if not m:
+                                break
+                            seg = m.group(1).strip()
+                            buf = buf[m.end():]
+                            if seg:
+                                first_chunk_pending = False
+                                on_chunk(seg)
+            tail = buf.strip()
+            if on_chunk is not None and not in_tool and tail:
+                on_chunk(tail)
+        return "".join(parts).strip()
+
+    def _build_messages(self, user_text: str) -> list[dict[str, str]]:
         if not self._model:
             ok, model = ensure_ollama_running()
             if not ok:
-                return "Offline Ollama server is not running."
+                raise RuntimeError("Offline Ollama server is not running.")
             self._model = model
 
         tool_guide = ""
@@ -501,8 +587,16 @@ class OllamaOfflineEngine:
         messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
         messages.extend(self._history)
         messages.append({"role": "user", "content": user_text})
+        return messages
 
-        reply = self._raw_ollama(messages)
+    def chat(self, user_text: str, stream_speak_fn: Callable[[str], None] | None = None) -> str:
+        """Query local Ollama /api/chat and run optional local [TOOL_CALL] dispatches."""
+        try:
+            messages = self._build_messages(user_text)
+        except RuntimeError as e:
+            return str(e)
+
+        reply = self._stream_ollama(messages, on_chunk=stream_speak_fn)
 
         # Dispatch at most 1 local tool call per turn so offline actions actually execute
         m = _TOOL_TAG_RE.search(reply)
@@ -518,7 +612,7 @@ class OllamaOfflineEngine:
                         "role": "user",
                         "content": f"[TOOL_RESULT for {t_name}]: {tool_out}\nReply concisely using only verified facts from this result.",
                     })
-                    reply = self._raw_ollama(messages)
+                    reply = self._stream_ollama(messages, on_chunk=stream_speak_fn)
             except Exception as e:
                 reply = f"Local tool dispatch error: {e}"
 
@@ -526,6 +620,13 @@ class OllamaOfflineEngine:
         if reply:
             self._history.append({"role": "user", "content": user_text})
             self._history.append({"role": "assistant", "content": reply})
+            if self._cognition is not None:
+                try:
+                    sec_mode = str(self._security_mode_fn() or "creator")
+                    self._cognition.record_turn("user", user_text, security_mode=sec_mode)
+                    self._cognition.record_turn("assistant", reply, security_mode=sec_mode)
+                except Exception:
+                    pass
         return reply
 
     def handle_user_text(self, text: str) -> None:
@@ -536,22 +637,84 @@ class OllamaOfflineEngine:
             self._on_standby()
             return
         with self._turn_lock:
+            from core.latency_tracker import get_latency_tracker
+            t_start = time.perf_counter()
             self.ui.set_state("THINKING")
             self.ui.set_emotion("focused", 0.8, "offline thinking")
+            self._speak_stop.clear()
+            tts_q: queue.Queue[str | None] = queue.Queue()
+            first_audio_logged = [False]
+
+            def _enqueue_seg(seg: str) -> None:
+                if not self._speak_stop.is_set():
+                    tts_q.put(seg)
+
+            def _play_worker() -> None:
+                self._speaking = True
+                self.ui.set_state("SPEAKING")
+                stream = None
+                sr = 24000
+                hop = 480
+                try:
+                    out_dev = self._out_dev_fn()
+                    while not self._speak_stop.is_set() and self._active:
+                        seg = tts_q.get()
+                        if seg is None:
+                            break
+                        b64 = base64.b64encode(seg.encode("utf-8")).decode("ascii")
+                        res = self._tts.call(b64)
+                        pcm_b64 = (res or {}).get("pcm_b64")
+                        if not pcm_b64:
+                            continue
+                        pcm = np.frombuffer(base64.b64decode(pcm_b64), dtype=np.int16)
+                        if pcm.size == 0 or self._speak_stop.is_set():
+                            continue
+                        if stream is None:
+                            stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16", device=out_dev)
+                            stream.start()
+                        if not first_audio_logged[0]:
+                            first_audio_logged[0] = True
+                            get_latency_tracker().record("offline_ttfa_ms", (time.perf_counter() - t_start) * 1000.0)
+                        for i in range(0, pcm.size, hop):
+                            if self._speak_stop.is_set() or not self._active:
+                                break
+                            chunk = pcm[i : i + hop]
+                            rms = float(np.sqrt(np.mean((chunk.astype(np.float32) / 32768.0) ** 2)))
+                            self.ui.set_audio_level(min(1.0, rms * 3.8))
+                            stream.write(chunk.reshape(-1, 1))
+                except Exception as e:
+                    print(f"[Ollama] Streaming TTS error: {e}")
+                finally:
+                    if stream is not None:
+                        try:
+                            stream.stop()
+                            stream.close()
+                        except Exception:
+                            pass
+                    self._speaking = False
+                    self.ui.set_audio_level(0.0)
+                    if self._active:
+                        self.ui.set_state(
+                            "SLEEPING" if (self._is_wake_enabled() and not self._is_awake())
+                            else ("MUTED" if self.ui.muted else "LISTENING")
+                        )
+
+            play_th = threading.Thread(target=_play_worker, daemon=True, name="OfflineStreamTTS")
+            play_th.start()
             try:
-                reply = self.chat(text)
+                reply = self.chat(text, stream_speak_fn=_enqueue_seg)
             except Exception as e:
                 reply = f"Local Ollama error: {e}"
-            if not reply:
-                if not self.ui.muted:
-                    self.ui.set_state("LISTENING")
-                return
+                _enqueue_seg(reply)
+            finally:
+                tts_q.put(None)
 
-            emo, inten = infer_emotion_from_text(reply)
-            if emo != "calm":
-                self.ui.set_emotion(emo, inten, "offline speech")
-            self.ui.write_log(f"PAI (Offline): {reply}")
-            self.speak_text(reply)
+            if reply:
+                emo, inten = infer_emotion_from_text(reply)
+                if emo != "calm":
+                    self.ui.set_emotion(emo, inten, "offline speech")
+                self.ui.write_log(f"PAI (Offline): {reply}")
+            play_th.join(timeout=45.0)
 
     def speak_text(self, text: str) -> None:
         """Synthesize offline speech via Windows SAPI and play cleanly."""

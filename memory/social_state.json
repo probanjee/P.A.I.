@@ -1,0 +1,76 @@
+{
+  "campaigns": [
+    {
+      "id": "camp_4c10391557",
+      "name": "Product update highlights",
+      "goal": "Product update highlights",
+      "platforms": [
+        "linkedin",
+        "x",
+        "instagram"
+      ],
+      "status": "active",
+      "created_at": "2027-01-02T11:14:16+00:00"
+    }
+  ],
+  "posts": [
+    {
+      "id": "post_e721509f0a",
+      "campaign_id": "camp_4c10391557",
+      "platform": "instagram",
+      "content_type": "post",
+      "title": "Product update highlights — INSTAGRAM Highlight",
+      "caption": "Product update highlights: Product update highlights (#instagram)",
+      "hashtags": [
+        "instagram",
+        "innovation",
+        "buildinpublic"
+      ],
+      "media_path": "",
+      "scheduled_for": "2027-01-06T10:00:00+00:00",
+      "status": "scheduled",
+      "external_post_id": "",
+      "created_at": "2027-01-02T11:14:18+00:00",
+      "updated_at": "2027-01-02T11:14:18+00:00"
+    },
+    {
+      "id": "post_130a634521",
+      "campaign_id": "camp_4c10391557",
+      "platform": "x",
+      "content_type": "post",
+      "title": "Product update highlights — X Highlight",
+      "caption": "Product update highlights: Product update highlights (#x)",
+      "hashtags": [
+        "x",
+        "innovation",
+        "buildinpublic"
+      ],
+      "media_path": "",
+      "scheduled_for": "2027-01-04T10:00:00+00:00",
+      "status": "scheduled",
+      "external_post_id": "",
+      "created_at": "2027-01-02T11:14:18+00:00",
+      "updated_at": "2027-01-02T11:14:18+00:00"
+    },
+    {
+      "id": "post_1e24c308b0",
+      "campaign_id": "camp_4c10391557",
+      "platform": "linkedin",
+      "content_type": "post",
+      "title": "Product update highlights — LINKEDIN Highlight",
+      "caption": "Product update highlights: Product update highlights (#linkedin)",
+      "hashtags": [
+        "linkedin",
+        "innovation",
+        "buildinpublic"
+      ],
+      "media_path": "",
+      "scheduled_for": "2027-01-02T10:00:00+00:00",
+      "status": "scheduled",
+      "external_post_id": "",
+      "created_at": "2027-01-02T11:14:18+00:00",
+      "updated_at": "2027-01-02T11:14:18+00:00"
+    }
+  ],
+  "metrics": []
+}

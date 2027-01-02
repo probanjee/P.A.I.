@@ -80,6 +80,7 @@ from core.holo_widgets import (
 from core.holo_3d_viewer import HoloImageStudioWidget
 from core.holo_cognitive_widget import HoloSovereignWidget
 from core.holo_news_widget import HoloIntelDashboardWidget
+from core.holo_ops_widget import HoloOpsWidget
 
 
 def _base_dir() -> Path:
@@ -102,8 +103,11 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "D.20.1V"
-APP_PROTOCOL = "4.0.3-V"
+APP_VERSION    = "d.23.53.v"
+APP_PROTOCOL   = "sys.knot.5.2/v"
+APP_CODENAME   = "Pi-Dell"
+APP_UPDATE     = "Pi-Dell 2.2"
+APP_BUILD_TIME = "2027-01-02 16:53"
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
 _MIN_W,     _MIN_H     = 820, 580
@@ -4009,6 +4013,8 @@ class MainWindow(QMainWindow):
     _holo_tf_sig    = pyqtSignal(object)                    # dict{zoom,explode,yaw,pitch}
     _sov_open_sig   = pyqtSignal(str)                       # tab name ('cognition'|'iot'|'tactical'|'physical')
     _sov_refresh_sig = pyqtSignal(str)                      # optional tab refresh signal
+    _ops_open_sig   = pyqtSignal(str)                       # tab name ('calls'|'memory'|'control'|'social'|'sales'|'autopilot')
+    _ops_refresh_sig = pyqtSignal(str)                      # optional OPS tab refresh signal
     _emotion_sig    = pyqtSignal(str, float, str)           # (emotion, intensity, reason)
     _intel_bundle_sig = pyqtSignal(dict, str)               # (bundle_dict, topic)
     _intel_weather_sig = pyqtSignal(dict, bool)             # (weather_dict, open_dashboard)
@@ -4036,7 +4042,7 @@ class MainWindow(QMainWindow):
         if _boot_accent.lower() != DEFAULT_UI_COLOR:
             apply_ui_accent(_boot_accent)
 
-        self.setWindowTitle("Pai ∂")
+        self.setWindowTitle(f"PAI — {APP_UPDATE} ({APP_VERSION})")
         # Frameless + per-pixel translucent background (required together on Windows
         # so transparent regions show the real desktop instead of a solid black frame).
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -4366,6 +4372,12 @@ class MainWindow(QMainWindow):
             logger_cb=lambda m: self._log_sig.emit(m),
         )
 
+        # Floating Holographic Operations Deck (OPS.06: Calls, Memory, Control, Social, Sales, Autopilot)
+        self._ops_widget = HoloOpsWidget(
+            palette_fn=_pal_fn, parent=cw,
+            logger_cb=lambda m: self._log_sig.emit(m),
+        )
+
         # Floating Holographic Multi-Widget Intelligence & News Dashboard
         self.on_intel_play_item = None
         self.on_intel_play_clip = None
@@ -4435,6 +4447,7 @@ class MainWindow(QMainWindow):
             self._holo_studio,
             self._intel_widget,
             self._sovereign_widget,
+            self._ops_widget,
         ]
         self._holo_laid_out = False
         self._sync_hud_radial_meta()
@@ -4487,6 +4500,8 @@ class MainWindow(QMainWindow):
         self._holo_tf_sig.connect(self._on_holo_studio_transform)
         self._sov_open_sig.connect(self._on_sov_open)
         self._sov_refresh_sig.connect(self._on_sov_refresh)
+        self._ops_open_sig.connect(self._on_ops_open)
+        self._ops_refresh_sig.connect(self._on_ops_refresh)
         self._emotion_sig.connect(self._apply_emotion)
         self._intel_bundle_sig.connect(self._show_intel_bundle)
         self._intel_weather_sig.connect(self._update_intel_weather)
@@ -4657,6 +4672,8 @@ class MainWindow(QMainWindow):
             self._holo_studio.move((W - self._holo_studio.width()) // 2, max(top_y, (H - self._holo_studio.height()) // 2))
         if force and hasattr(self, "_sovereign_widget"):
             self._sovereign_widget.move((W - self._sovereign_widget.width()) // 2, max(top_y, (H - self._sovereign_widget.height()) // 2))
+        if force and hasattr(self, "_ops_widget"):
+            self._ops_widget.move((W - self._ops_widget.width()) // 2, max(top_y, (H - self._ops_widget.height()) // 2))
         if force and hasattr(self, "_intel_widget"):
             iw = min(840, max(560, W - 120))
             ih = min(540, max(390, H - top_y - 76))
@@ -5210,7 +5227,7 @@ class MainWindow(QMainWindow):
 
         # Symmetrical left / right wing containers guarantee dead-center title!
         left_wing = QWidget(w)
-        left_wing.setFixedWidth(340)
+        left_wing.setFixedWidth(410)
         left_wing.setStyleSheet("background: transparent;")
         ll = QHBoxLayout(left_wing)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -5219,6 +5236,10 @@ class MainWindow(QMainWindow):
         ver = QLabel(APP_VERSION)
         ver.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
         ver.setStyleSheet("color: #ffb347; background: transparent; letter-spacing: 1px;")
+        ver.setToolTip(
+            f"Build: {APP_VERSION} | Codename: {APP_CODENAME} | "
+            f"Security Patch: {APP_PROTOCOL} | Update: {APP_UPDATE} | Time: {APP_BUILD_TIME}"
+        )
         ll.addWidget(ver)
 
         self._drawer_btn = QPushButton("⚙")
@@ -5263,6 +5284,15 @@ class MainWindow(QMainWindow):
         self._sov_btn.setStyleSheet(_wing_btn_qss)
         self._sov_btn.clicked.connect(lambda: self._toggle_holo_widget(self._sovereign_widget))
         ll.addWidget(self._sov_btn)
+
+        self._ops_btn = QPushButton("⚡ OPS")
+        self._ops_btn.setFixedHeight(26)
+        self._ops_btn.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+        self._ops_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ops_btn.setToolTip("Toggle Holographic Operations Deck (Calls, Memory, Control, Social, Sales, Autopilot)")
+        self._ops_btn.setStyleSheet(_wing_btn_qss)
+        self._ops_btn.clicked.connect(lambda: self._toggle_holo_widget(self._ops_widget))
+        ll.addWidget(self._ops_btn)
 
         _wing_l = QFrame(left_wing)
         _wing_l.setFixedHeight(1)
@@ -6847,7 +6877,7 @@ class MainWindow(QMainWindow):
         """Update all name/theme-dependent UI elements and persist to config."""
         self._assistant_name = name.strip() or "PAI"
         display = self._assistant_name.upper()
-        self.setWindowTitle("Pai ∂")
+        self.setWindowTitle(f"PAI — {APP_UPDATE} ({APP_VERSION})")
         self._title_lbl.setText("PROSENJIT" if display in ("PAI", "P.A.I", "JARVIS", "PROSENJIT", "PAI/ PROSENJIT") else display)
         if display in ("PAI", "P.A.I", "JARVIS", "PROSENJIT", "PAI/ PROSENJIT"):
             self._sub_lbl.setText("Practical Assistant Inside")
@@ -6995,6 +7025,19 @@ class MainWindow(QMainWindow):
                 sw.select_tab(tab)
             elif sw.isVisible():
                 sw.refresh_active_tab()
+
+    def _on_ops_open(self, tab: str) -> None:
+        ow = getattr(self, "_ops_widget", None)
+        if ow is not None:
+            ow.open_tab(tab or "calls")
+
+    def _on_ops_refresh(self, tab: str) -> None:
+        ow = getattr(self, "_ops_widget", None)
+        if ow is not None:
+            if tab and ow.isVisible():
+                ow.select_tab(tab)
+            elif ow.isVisible():
+                ow.refresh_active_tab()
 
     def _apply_security_badge(self, text: str, color_key: str, tooltip: str):
         # Bottom-left status badges removed by design; security state is tracked in Settings -> Security.
@@ -7571,10 +7614,20 @@ class PaiUI:
         """Thread-safe: refresh visible Sovereign Holographic Deck state."""
         self._win._sov_refresh_sig.emit(str(tab or ""))
 
+    def open_ops_deck(self, tab: str = "calls") -> None:
+        """Thread-safe: open native PyQt6 Holographic Operations Deck on requested tab."""
+        self._win._ops_open_sig.emit(str(tab or "calls"))
+
+    def refresh_ops_deck(self, tab: str = "") -> None:
+        """Thread-safe: refresh visible Operations Holographic Deck state."""
+        self._win._ops_refresh_sig.emit(str(tab or ""))
+
     def set_security_manager(self, security_manager) -> None:
         """Bind SecurityManager cleanly to native holographic cognitive widgets."""
         if hasattr(self._win, "_sovereign_widget"):
             self._win._sovereign_widget.set_security_manager(security_manager)
+        if hasattr(self._win, "_ops_widget"):
+            self._win._ops_widget.set_security_manager(security_manager)
 
     def set_audio_level(self, level: float) -> None:
         """Thread-safe: feed a 0.0–1.0 live audio level to the HUD waveform.
