@@ -17,6 +17,10 @@ from typing import Any, Callable
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -233,7 +237,7 @@ class HoloOpsWidget(HoloFloatWidget):
         self._stack.addWidget(self._build_autopilot_tab())
         lay.addWidget(self._stack, 1)
 
-        self._status_lbl = QLabel("OPS.06 READY | d.23.53.v | Pi-Dell 2.2 | sys.knot.5.2/v")
+        self._status_lbl = QLabel("OPS.06 READY | d.23.54.v | Pi-Dell 2.2 | sys.knot.5.2/v")
         self._status_lbl.setFont(QFont("Courier New", 8))
         lay.addWidget(self._status_lbl)
 
@@ -269,14 +273,33 @@ class HoloOpsWidget(HoloFloatWidget):
         lay.addWidget(self._call_hw_lbl)
 
         row1 = QHBoxLayout()
+        self._call_transport_cb = QComboBox()
+        for code, lbl in (
+            ("auto", "AUTO"),
+            ("sip_voip", "SIP iPhone ($0)"),
+            ("api_ws", "WS API ($0)"),
+            ("iphone_phonelink_hfp", "iPhone eSIM HFP"),
+            ("android_adb_hfp", "Android ADB HFP"),
+        ):
+            self._call_transport_cb.addItem(lbl, code)
+        self._call_transport_cb.setStyleSheet(
+            "QComboBox { background: rgba(6, 16, 28, 200); color: #cceeff; "
+            "border: 1px solid rgba(0, 200, 240, 110); border-radius: 3px; "
+            "font-family: 'Courier New'; font-size: 9px; padding: 3px 5px; min-width: 112px; }"
+        )
         self._call_target_in = QLineEdit()
-        self._call_target_in.setPlaceholderText("Boss or +91...")
+        self._call_target_in.setPlaceholderText("Boss, +91..., or sip:...")
         self._call_target_in.setStyleSheet(self._input_qss())
         self._call_msg_in = QLineEdit()
         self._call_msg_in.setPlaceholderText("Optional update / relay message...")
         self._call_msg_in.setStyleSheet(self._input_qss())
+        b_sip_cfg = QPushButton("SETUP")
+        b_sip_cfg.setStyleSheet(self._btn_qss())
+        b_sip_cfg.clicked.connect(self._show_sip_setup_dialog)
+        row1.addWidget(self._call_transport_cb)
         row1.addWidget(self._call_target_in, 1)
         row1.addWidget(self._call_msg_in, 2)
+        row1.addWidget(b_sip_cfg)
         lay.addLayout(row1)
 
         row2 = QHBoxLayout()
@@ -499,13 +522,19 @@ class HoloOpsWidget(HoloFloatWidget):
         if not self._is_creator_visible():
             self._call_hw_lbl.setText("LOCKED — Creator 3D Face + Voice required for Telephony.")
             return
-        from core.telephony.android_hfp_bridge import preflight_hardware_check
-        from actions.phone_call import phone_call
-        chk = preflight_hardware_check()
-        if chk["ready"]:
-            self._call_hw_lbl.setText(f"READY | ADB={len(chk['authorized_devices'])} | HFP={chk['hfp_inputs'][0]['name']}")
-        else:
-            self._call_hw_lbl.setText("HARDWARE: " + "; ".join(chk["missing"]))
+        from actions.phone_call import phone_call, preflight_all_transports
+        st = preflight_all_transports()
+        sip = st["sip_voip"]
+        ws = st["api_ws"]
+        iph = st["iphone_phonelink_hfp"]
+        adb = st["android_adb_hfp"]
+        summary = (
+            f"SIP={'READY' if sip['ready'] else 'UNSET'} | "
+            f"WS_API={'READY' if ws['ready'] else 'OFF'} | "
+            f"iPhone_HFP={'READY' if iph['ready'] else 'UNPAIRED'} | "
+            f"Android_ADB={'READY' if adb['ready'] else 'NO_SIM/OFFLINE'}"
+        )
+        self._call_hw_lbl.setText(summary)
         hist = phone_call({"action": "history"}, security_manager=self._sec)
         for line in hist.splitlines():
             self._call_list.addItem(line)
@@ -608,12 +637,72 @@ class HoloOpsWidget(HoloFloatWidget):
         from actions.phone_call import phone_call
         return phone_call({"action": "check_mail_and_prepare"}, security_manager=self._sec)
 
+    def _show_sip_setup_dialog(self) -> None:
+        if not self._is_creator_visible():
+            self._status_lbl.setText("[CALLS] Creator verification required to configure telephony.")
+            return
+        from core.telephony.audio_utils import load_telephony_config
+        from actions.phone_call import phone_call
+
+        cfg = load_telephony_config()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("P.A.I. Zero-Cost iPhone Call Setup (SIP / WS / Phone Link)")
+        dlg.setStyleSheet(
+            "QDialog { background: #071220; color: #cceeff; font-family: 'Courier New'; }"
+            "QLabel { color: #9ad8f0; font-size: 10px; }"
+            "QLineEdit { background: #040b14; color: #eef9ff; border: 1px solid #00aacc; padding: 4px; }"
+        )
+        form = QFormLayout(dlg)
+        ed_srv = QLineEdit(str(cfg.get("sip_server") or "sip.linphone.org"))
+        ed_usr = QLineEdit(str(cfg.get("sip_username") or ""))
+        ed_pwd = QLineEdit(str(cfg.get("sip_password") or ""))
+        ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        ed_tgt = QLineEdit(str(cfg.get("sip_default_target") or ""))
+        ed_tgt.setPlaceholderText("sip:your_iphone@sip.linphone.org")
+        ed_ntfy = QLineEdit(str(cfg.get("ntfy_topic") or ""))
+        ed_ntfy.setPlaceholderText("Optional free ntfy.sh topic for iPhone push ring")
+        ed_pub = QLineEdit(str(cfg.get("ws_public_url") or ""))
+        ed_pub.setPlaceholderText("Optional Tailscale / Cloudflare https://... URL")
+        ed_iph = QLineEdit(str(cfg.get("iphone_hfp_name") or ""))
+        ed_iph.setPlaceholderText("Optional custom iPhone Bluetooth name")
+
+        form.addRow("SIP Server ($0 Linphone):", ed_srv)
+        form.addRow("PAI SIP Username:", ed_usr)
+        form.addRow("PAI SIP Password:", ed_pwd)
+        form.addRow("iPhone Target SIP URI:", ed_tgt)
+        form.addRow("ntfy.sh Push Topic:", ed_ntfy)
+        form.addRow("Public WSS Base URL:", ed_pub)
+        form.addRow("iPhone BT Name Hint:", ed_iph)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        form.addRow(btns)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            msg = phone_call({
+                "action": "configure_transport",
+                "default_transport": str(self._call_transport_cb.currentData() or "auto"),
+                "sip_server": ed_srv.text().strip(),
+                "sip_domain": ed_srv.text().strip(),
+                "sip_username": ed_usr.text().strip(),
+                "sip_password": ed_pwd.text(),
+                "sip_default_target": ed_tgt.text().strip(),
+                "ntfy_topic": ed_ntfy.text().strip(),
+                "ws_public_url": ed_pub.text().strip(),
+                "iphone_hfp_name": ed_iph.text().strip(),
+            }, security_manager=self._sec)
+            self._status_lbl.setText(f"[CALLS] {msg[:135]}")
+            self._refresh_calls_tab()
+
     def _act_place_call(self, scenario: str) -> str:
         from actions.phone_call import phone_call
         target = self._call_target_in.text().strip() or "boss"
         msg = self._call_msg_in.text().strip()
+        tr_code = str(self._call_transport_cb.currentData() or "auto")
         return phone_call({
             "action": "place_call",
+            "transport": tr_code,
             "contact_name": target,
             "scenario": scenario,
             "project_update": msg,

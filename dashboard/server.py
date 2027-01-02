@@ -477,10 +477,34 @@ def _read(name: str) -> str:
 
 # ── DashboardServer ───────────────────────────────────────────────────────────
 
+def _pick_free_port_pair(base_port: int = PORT, need_alias: bool = True) -> int:
+    """Return ``base_port`` if free, else the next free even port (+1 alias) pair."""
+    for p in range(base_port, base_port + 40, 2):
+        s1 = s2 = None
+        try:
+            s1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s1.bind(("0.0.0.0", p))
+            if need_alias:
+                s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s2.bind(("0.0.0.0", p + 1))
+            return p
+        except OSError:
+            continue
+        finally:
+            for s in (s1, s2):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+    return base_port
+
+
 class DashboardServer:
 
     def __init__(self, security_manager=None):
         self._ip                          = _local_ip()
+        self._port                        = PORT
         self._tokens: set[str]            = set()
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
@@ -517,13 +541,13 @@ class DashboardServer:
 
     def get_url(self) -> str:
         proto = "https" if self._ssl_enabled() else "http"
-        return f"{proto}://{self._ip}:{PORT}"
+        return f"{proto}://{self._ip}:{self._port}"
 
     def get_manual_url(self) -> str:
         """URL for manual browser entry. When HTTPS active, points to alias port (also HTTPS)."""
         if self._ssl_enabled():
-            return f"{self._ip}:{PORT + 1}"
-        return f"{self._ip}:{PORT}"
+            return f"{self._ip}:{self._port + 1}"
+        return f"{self._ip}:{self._port}"
 
     def _aes_key(self, session_key: str) -> bytes:
         if session_key not in self._aes_cache:
@@ -593,7 +617,7 @@ class DashboardServer:
             # don't send custom headers (location.href doesn't carry Authorization).
             html = (self._app_html
                     .replace("__IP__", self._ip)
-                    .replace("__PORT__", str(PORT)))
+                    .replace("__PORT__", str(self._port)))
             return HTMLResponse(html)
 
         @app.post("/login")
@@ -903,6 +927,13 @@ class DashboardServer:
         except Exception as exc:
             print(f"[CognitivePhysical] Router mount skipped: {exc}")
 
+        try:
+            from core.telephony.ws_call_transport import mount_call_routes
+
+            mount_call_routes(app, dashboard_server=self)
+        except Exception as exc:
+            print(f"[TelephonyWS] Call routes mount skipped: {exc}")
+
         return app
 
     # ── serve ─────────────────────────────────────────────────────────────
@@ -923,13 +954,13 @@ class DashboardServer:
         certs = BASE_DIR / "config" / "certs"
         ssl_key  = certs / "pai.key"
         ssl_cert = certs / "pai.crt"
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
+        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, self._port + 1)
         cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
+            self.app, host="0.0.0.0", port=self._port + 1, log_level="warning",
             ssl_keyfile=str(ssl_key), ssl_certfile=str(ssl_cert),
             **self._uvicorn_log_kwargs(),
         )
-        print(f"[Dashboard] Manual entry:  {self._ip}:{PORT + 1}  (type in browser, accept cert once)")
+        print(f"[Dashboard] Manual entry:  {self._ip}:{self._port + 1}  (type in browser, accept cert once)")
         await uvicorn.Server(cfg).serve()
 
     async def serve(self) -> None:
@@ -938,14 +969,18 @@ class DashboardServer:
             print("[Dashboard] Run:  pip install fastapi 'uvicorn[standard]' cryptography")
             return
 
-        # Firewall setup runs in a thread — uvicorn starts immediately,
-        # no waiting for UAC dialogs or subprocess timeouts.
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
-
         # Generate the TLS pair on first run so no private key ships in the repo.
         _ensure_certs()
 
         use_ssl  = self._ssl_enabled()
+        self._port = _pick_free_port_pair(PORT, need_alias=use_ssl)
+        if self._port != PORT:
+            print(f"[Dashboard] Port {PORT} in use — bound cleanly to {self._port}.")
+
+        # Firewall setup runs in a thread — uvicorn starts immediately,
+        # no waiting for UAC dialogs or subprocess timeouts.
+        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, self._port)
+
         certs = BASE_DIR / "config" / "certs"
         ssl_key  = certs / "pai.key"
         ssl_cert = certs / "pai.crt"
@@ -956,21 +991,27 @@ class DashboardServer:
                 lambda t: (
                     not t.cancelled()
                     and t.exception() is not None
-                    and print(f"[Dashboard] Alias port {PORT + 1} failed: {t.exception()}")
+                    and print(f"[Dashboard] Alias port {self._port + 1} failed: {t.exception()}")
                 )
             )
 
         cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT, log_level="warning",
+            self.app, host="0.0.0.0", port=self._port, log_level="warning",
             **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
             **self._uvicorn_log_kwargs(),
         )
 
         proto = "https" if use_ssl else "http"
-        print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
+        print(f"[Dashboard] {proto}://{self._ip}:{self._port}")
         print("[Dashboard] Press 'Remote Control' in PAI UI to get the QR code.")
 
         primary_worker = None
+        try:
+            from core.telephony.ws_call_transport import get_call_relay_hub
+
+            get_call_relay_hub().attach_dashboard(self, asyncio.get_running_loop())
+        except Exception:
+            pass
         try:
             from visual_engine.workers.primary_worker import PrimaryImageWorker
             primary_worker = PrimaryImageWorker()

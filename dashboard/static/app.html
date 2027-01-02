@@ -317,7 +317,40 @@
       if (m.type === 'wake')          sys('Wake word detected — connecting…');
       if (m.type === 'sys')           sys(m.text);
       if (m.type === 'file_received') _onFileReceived(m);
+      if (m.type === 'incoming_call') _onIncomingCall(m);
     };
+
+    function _onIncomingCall(m) {
+      const path = String(m.answer_path || '');
+      if (!path) return;
+      const card = document.createElement('div');
+      card.className = 'msg-file';
+      const ic = document.createElement('div');
+      ic.className = 'fc-icon';
+      ic.textContent = '📞';
+      const meta = document.createElement('div');
+      meta.className = 'fc-meta';
+      const lbl = document.createElement('div');
+      lbl.className = 'fc-lbl';
+      lbl.textContent = 'Incoming PAI Voice Call';
+      const nm = document.createElement('div');
+      nm.className = 'fc-name';
+      nm.textContent = String(m.contact_name || 'Boss') + ' · ' + String(m.scenario || 'call');
+      const link = document.createElement('a');
+      link.className = 'fc-dl';
+      link.href = path;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = '📲 Tap to Answer Call';
+      meta.appendChild(lbl);
+      meta.appendChild(nm);
+      meta.appendChild(link);
+      card.appendChild(ic);
+      card.appendChild(meta);
+      feed.appendChild(card);
+      feed.scrollTop = feed.scrollHeight;
+      toast('📞 Incoming PAI Call — Tap Answer');
+    }
 
     function setStatus(s) {
       if (s === 'active') {

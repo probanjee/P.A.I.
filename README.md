@@ -2,7 +2,7 @@
 
 ### The Ultimate Cross-Platform Autonomous Personal AI Assistant — Engineered by Prosun Banerjee
 
-[![Current Build](https://img.shields.io/badge/System%20Build-d.23.53.v-purple?style=for-the-badge)](#pai-system-specifications-summary)
+[![Current Build](https://img.shields.io/badge/System%20Build-d.23.54.v-purple?style=for-the-badge)](#pai-system-specifications-summary)
 [![Core Project](https://img.shields.io/badge/Core%20Project-Pi--Dell-blue?style=for-the-badge)](#pai-system-specifications-summary)
 [![Security Patch](https://img.shields.io/badge/Security%20Patch-sys.knot.5.2%2Fv-emerald?style=for-the-badge)](#pai-system-specifications-summary)
 [![Update Name](https://img.shields.io/badge/Update%20Name-Pi--Dell%202.2-cyan?style=for-the-badge)](#pai-system-specifications-summary)
@@ -20,19 +20,26 @@ A real-time, autonomous voice AI that can hear, see, speak, and control your com
 
 This document outlines the specific system parameters defined by the Creator, Prosun Banerjee.
 
-- **Current System Build:** `d.23.53.v` — Representing the current determinative build state of the assistant.
-- **Core Project Codename:** `Pi-Dell` — The foundational project designation defining the current operational phase.
-- **Security Patch Status:** `sys.knot.5.2/v` — The current version of the active security patch and firewall integration.
-- **Update Name:** `Pi-Dell 2.2` — The visual and feature release title encompassing the current AI enhancements.
-- **Timestamp:** `2027-01-02 16:53`
+- **Current System Build:** `d.23.54.v`
+  *Description:* Representing the current determinative build state of the assistant (`23` major updates, `54` minor updates under `README.md`, `v` version).
+- **Core Project Codename:** `Pi-Dell`
+  *Description:* The foundational project designation defining the current operational phase.
+- **Security Patch Status:** `sys.knot.5.2/v`
+  *Description:* The current version of the active security patch and firewall integration.
+- **Update Name:** `Pi-Dell 2.2`
+  *Description:* The visual and feature release title encompassing the current AI enhancements.
+- **Build Timestamp:** `2027-01-02 17:42`
 
-## Main System Version Breakdown (d.23.53.v)
+## Main System Version Breakdown (`d.<MAJOR>.<MINOR>.v` · Active: `d.23.54.v`)
 
-`d.23.53.v` is the primary system build currently running:
+`d.23.54.v` follows PAI's strict determinative version tracking convention:
 
-- **d:** Represents the Determinative versioning track, indicating major architectural upgrades.
-- **23.53:** The current build revision across the Pi-Dell 2.2 cognitive, latency, telephony, automation, social, sales, and holographic systems.
-- **v:** Indicates standard version identifier.
+- **`d`:** Represents the **Determinative** versioning track, indicating unified system state tracking.
+- **`23` (Major Update Counter):** Represents **`23` completed Major Updates** across the P.A.I. core architecture.
+- **`54` (Minor Update Counter):** Represents **`54` completed Minor Updates** tracked and documented in this `README.md` under Major Update `23`.
+- **`v`:** Indicates standard **version** identifier suffix.
+
+> **Versioning & README Maintenance Rule:** Every single **major** or **minor** update must keep `README.md` (alongside [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) `APP_VERSION` and [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py)) synchronized with **what changed, why, problems/bugs encountered, and how they were fixed**. Minor updates increment the minor counter (`d.23.54.v` → `d.23.55.v`), and major updates increment the major counter and reset the minor counter (`d.24.0.v`).
 
 ## Security Version Breakdown (sys.knot.5.2/v)
 
@@ -56,7 +63,7 @@ Most conventional voice assistants are either **passive text chatbots with text-
 1. **Digital Sovereignty & Zero Subscriptions:** No monthly SaaS fees, no hidden cloud servers, no account logins, and zero corporate tracking. All credentials, configurations, and long-term memory remain strictly on your local disk.
 2. **Deep Desktop Operating Agency:** PAI does not just talk about computing — it **drives the machine**. It launches applications, organizes workspaces, manages windows, controls hardware volume/brightness, captures screen and webcam contexts, automates web browsers, and reads local documents.
 3. **GPU-Free Software Holographic Rendering:** A lightweight, software-rendered 3D holographic avatar built on MediaPipe geometry and PyQt6 `QPainter`. It runs at high frame rates with natural facial acting, blinking, and ~50 visemes per second without needing an expensive dedicated GPU.
-4. **Resilient Nine-Tier Model Fallback Ladder:** Instead of failing or freezing when an AI model hits rate limits or server timeouts, PAI automatically falls back through an empirical 9-model ladder with intelligent cooldowns.
+4. **Resilient Six-Tier Model Fallback Ladder & Offline Failover:** Instead of failing or freezing when an AI model hits rate limits or server timeouts, PAI automatically falls back through an empirical 6-tier Gemini REST/Live ladder (`core/gemini.py`) with intelligent cooldowns and offline `OllamaOfflineEngine` failover (`llama3:latest` / `qwen2.5vl:3b`).
 5. **Non-Destructive Safety with UI Token Gates:** Actions that alter files or system configurations register automatic reverse operations in an undo stack. Irreversible commands (like system shutdown or network toggle) require a hardware-level confirmation token issued exclusively by the UI.
 
 ---
@@ -95,7 +102,8 @@ The PAI Heads-Up Display (HUD) provides complete real-time situational awareness
 - **ACTIVITY LOG (Top-Right):** Clean, real-time audit log of system events, tool invocations, audio statuses, and memory reads.
 - **FILE UPLOAD (Middle-Right):** Instant multi-modal drop zone supporting images, video, audio, PDFs, source code, and structured data files.
 - **COMMAND INPUT & CONTROLS (Bottom-Right):** Hybrid command input field, instantaneous `INTERRUPT [ESC]` button, and live microphone status indicator.
-- **SECURITY & CORE STATUS (Bottom-Left):** Real-time indicators verifying `AI CORE ACTIVE`, `SEC CLEARED`, and the active `SYS KNOT 4.0.3-v` patch tier.
+- **HEADER DECK CONTROLS (Top-Left):** Active build badge (`d.23.54.v`), setup drawer (`⚙`), and native PyQt6 holographic toggles (`◈ 3D`, `❖ DECK`, `⚡ OPS`).
+- **SECURITY & CORE STATUS:** Enforced by `sys.knot.5.2/v` (`SecurityVault` HMAC-SHA256 manifest + Creator 3D Face & Passive Voice biometrics).
 
 ---
 
@@ -163,7 +171,7 @@ PAI is architected into modular, decoupled layers to maintain a strict separatio
                     ▼                                               ▼
       ┌───────────────────────────┐                   ┌───────────────────────────┐
       │     GEMINI LIVE API       │                   │    GEMINI REST LADDER     │
-      │  Bidirectional Audio Stream│                  │  9-Tier One-Shot Fallback │
+      │  Bidirectional Audio Stream│                  │  6-Tier One-Shot Fallback │
       │  Low-Latency Live Dialogue│                   │  Active Outage Cooldowns  │
       └─────────────┬─────────────┘                   └─────────────┬─────────────┘
                     │                                               │
@@ -193,7 +201,7 @@ PAI is architected into modular, decoupled layers to maintain a strict separatio
 1. **Audio Capture & Echo Isolation:** Audio inputs stream through measured native host APIs (DirectSound on Windows). The acoustic echo guard drops system audio feedback before it can re-trigger the microphone.
 2. **Bimodal Processing:**
    - **Live Conversation:** Directly streams full-duplex audio through Gemini Live API over WebSockets.
-   - **One-Shot & Visual Queries:** Routed through the 9-model Gemini fallback ladder with explicit timeouts.
+   - **One-Shot & Visual Queries:** Routed through the 6-tier Gemini REST/Live fallback ladder (`core/gemini.py`) with connection pooling, explicit timeouts, and offline Ollama failover.
 3. **Viseme Lip-Sync & Face Mesh Rig:** Transcripts and audio formants are converted into 50 mouth shapes/second, driving the software 3D face mesh in real time.
 4. **Execution & Reversibility:** Tool calls invoke isolated action handlers. Destructive actions trigger a UI confirmation token, while file mutations register inverse actions on the undo stack.
 
@@ -203,23 +211,20 @@ PAI is architected into modular, decoupled layers to maintain a strict separatio
 
 The architecture of PAI has been rigorously profiled and benchmarked across real-world workloads:
 
-### 1. Gemini Model Ladder Benchmark
+### 1. Pi-Dell 2.2 Model & Response Latency Benchmark (`2027-01-02 17:42`)
 
-Every one-shot call is governed by measured latencies, ensuring the assistant never stalls when an alias goes down:
+Every live, offline, and side-call path has been profiled and hardened with dead-model pruning, keep-alive connection pooling, aggressive `320 ms` turn endpointing, sentence-sliced offline streaming, and a `<100 ms` local intent fast-path:
 
-| Model Tier | Measured Latency | Failover Behavior | Active Cooldown |
+| Execution Path / Tier | Baseline Before | Active `d.23.54.v` Result | Notes / Cooldown |
 | --- | --- | --- | --- |
-| `gemini-3.5-flash-lite` | **0.56s** | Primary fast path | None (Healthy) |
-| `gemini-3.1-flash-lite` | **0.60s** | Secondary low-latency tier | None (Healthy) |
-| `gemini-flash-lite-latest` | **0.60s** | Dynamic rolling tier | None (Healthy) |
-| `gemini-2.5-flash` | **0.67s** | Balanced compute tier | None (Healthy) |
-| `gemini-2.5-flash-lite` | **0.74s** | High-efficiency tier | None (Healthy) |
-| `gemini-3.5-flash` | **1.13s** | Complex synthesis tier | None (Healthy) |
-| `gemini-3-flash-preview` | 504 Gateway Timeout | Automatic ladder step | **30 min cooldown** |
-| `gemini-3.6-flash` | 504 Gateway Timeout | Automatic ladder step | **30 min cooldown** |
-| `gemini-flash-latest` | 503 Service Unavailable | Automatic ladder step | **30 min cooldown** |
+| **`gemini.call` (`FAST` · pooled)** | `5,266.9 ms` | **`356.8 ms`** (`1,258.3 ms` cold) | Dead `404` models removed; `turn_complete` early exit |
+| **Local Fast Router (`core/fast_router.py`)** | `~1,800 ms` LLM round-trip | **`80.0 ms`** warm | Unambiguous OS/media/app controls (`SecurityManager` gated) |
+| **Offline `OllamaOfflineEngine` (`llama3:latest`)** | `10,483.7 ms` cold / `~4,470 ms` warm | **`1,523.7 ms`** warm streamed TTFA | Clause-sliced streaming + persistent SAPI synthesis |
+| **`gemini-3.1-flash-lite` / `gemini-3-flash-preview`** | — | **`~1.02–1.04 s`** REST probe | Primary healthy REST tiers ahead of Live fallback |
+| **`gemini-2.5-flash` (REST)** | — | **`~1.31–2.69 s`** | Complex fallback / grounded `SEARCH` tier |
+| **Cloud `Gemini Live` Audio (`models/gemini-3.1-flash-live-preview`)** | `~1.8–2.3 s` perceived turn gap | `320 ms` VAD + `48 ms` initial flush | External Google server floor remains `~794.4 ms` TTFA |
 
-> **Efficiency Gain:** Implementing adaptive cooldowns eliminates **11.2 seconds of dead wait time** per call during third-party API outages.
+> **Latency Summary:** Local, offline, and one-shot pipelines achieve **`66%–95.5%`** measured turnaround reductions, while Live cloud voice turns use `proactive_audio=False`, `thinking_enabled=False`, `CHUNK_SIZE=512`, and `48 ms` speech-onset bursts.
 
 ### 2. Audio Subsystem & Latency Profile
 
@@ -233,9 +238,9 @@ Every one-shot call is governed by measured latencies, ensuring the assistant ne
 ### 3. Subsystem Performance Telemetry
 
 - **Avatar Render Cost:** ~1.2% CPU overhead on modern 6-core processors (zero GPU required).
-- **Wake Word Detection:** ~1.8% background CPU load using quantized local ONNX models (`openwakeword`).
-- **Memory Query Latency:** `< 0.8 ms` to search 500+ facts locally in `memory/long_term.json`.
-- **Plugin Auto-Discovery:** Reduced from **211 ms → 39 ms** via non-executing `importlib.util.find_spec` checks.
+- **Wake Word Detection:** ~1.8% background CPU load using quantized local ONNX / SAPI triggers.
+- **Persistent Fact Extraction (`MemoryConsolidator`):** `< 2 ms` deterministic extraction per turn synced to `long_term.json` & PostgreSQL `cognitive_memory_facts`.
+- **Active Tool & Plugin Registry:** **`32 active`** built-in actions (with parallel AST pre-validation) + **`3 active`** plugins + **`80` HMAC-signed** files in `SecurityVault`.
 
 ---
 
@@ -279,6 +284,76 @@ python main.py
 
 ---
 
+## 📞 Phone Calling User Manual (`OPS.06 → CALLS` · Zero-Cost Guide)
+
+P.A.I. (`d.23.54.v`) supports **live, two-way multilingual voice calls** at **`$0` extra API cost**: P.A.I. always greets in **English on Turn 1**, listens to the callee’s spoken response, automatically detects their language (e.g., Hindi, Bengali, Spanish, English), and continues conversing in that language.
+
+![P.A.I. OPS.06 CALLS Operations Deck](image/ops_calls_manual.png)
+*Native PyQt6 Holographic `OPS.06 // CALLS` tab showing live 4-transport readiness, transport dropdown (`AUTO`), target/message inputs, `SETUP` button, and call controls.*
+
+### 1. Security Custody Before Every Call
+- **Creator Verification Required:** `phone_call` is locked inside `CREATOR_ONLY_TOOLS` (`sys.knot.5.2/v`). Unlock Creator Mode via **3D Face + Passive Voice** verification first.
+- **Confirmation Banner (`core/confirm.py`):** Before dialing out, P.A.I. opens **`CONFIRM OUTBOUND CALL`** on the HUD showing the callee, transport, and exact opening script so you can approve, edit, or cancel.
+
+### 2. Understanding the `OPS.06 → CALLS` Controls
+- **Live Readiness Strip:** Shows real-time availability of all 4 zero-cost transports:
+  `SIP=UNSET | WS_API=READY | iPhone_HFP=UNPAIRED | Android_ADB=READY`
+- **Transport Selector Dropdown (`AUTO`):**
+  - `AUTO` — Picks the best ready transport automatically (`SIP iPhone` or `WS API` for calling you/Boss; `iPhone eSIM HFP` or `Android ADB HFP` when dialing external carrier numbers like `+91...`).
+  - `SIP iPhone ($0)` — Forces RFC 3261 SIP/RTP (`sip_voip`) to ring Linphone on iPhone.
+  - `WS API ($0)` — Forces P.A.I.’s built-in HTTPS/WSS bidirectional WebSocket call bridge (`api_ws`).
+  - `iPhone eSIM HFP` — Forces cellular dialing via Windows 11 Phone Link + iPhone Bluetooth HFP (`iphone_phonelink_hfp`).
+  - `Android ADB HFP` — Forces cellular dialing via USB/Wi-Fi ADB + Bluetooth HFP (`android_adb_hfp`, requires an active SIM in Android).
+- **Target Field:** Enter `Boss`, a saved contact name, `+91...` phone number, or `sip:user@sip.linphone.org`.
+- **Message Field:** Optional project update text (for `CALL BOSS`) or third-party relay message (for `RELAY MSG`).
+- **Action Buttons:** `PREFLIGHT` (refresh status) · `CALL BOSS` (English check-in / update) · `MAIL ALERT` (scan unread Gmail for interview shortlists) · `RELAY MSG` (deliver message to someone) · `HANGUP` (end active call) · `SETUP` (configure SIP, `ntfy.sh`, public WSS URL, or custom iPhone BT name).
+
+### 3. Step-by-Step Setup (Pick What Fits Your Devices)
+
+#### Option A — Free Forever iPhone Calling Anywhere (`SIP iPhone ($0)` + Linphone CallKit)
+*Best if your primary phone is an **iPhone (eSIM)** and you want calls to ring natively on your iPhone lock screen over 5G/Wi-Fi even when away from home.*
+1. Install the free **Linphone** app from the Apple App Store on your iPhone.
+2. Create **two free SIP accounts** on **`sip.linphone.org`** (zero cost, no credit card): one for your **iPhone** and one for **P.A.I.**
+3. Sign into the iPhone account inside **Linphone** and enable **Notifications**, **Push Notifications**, and **CallKit** in iOS/Linphone settings.
+4. On your PC inside P.A.I., open **`⚡ OPS` → `📞 CALLS` → `SETUP`** and fill in:
+   - **SIP Server ($0 Linphone):** `sip.linphone.org`
+   - **PAI SIP Username** & **PAI SIP Password** *(stored locally in `config/api_keys.json['telephony']`; never logged or echoed)*
+   - **iPhone Target SIP URI:** `sip:<your_iphone_username>@sip.linphone.org`
+5. Click **`Save`**, click **`PREFLIGHT`** → verify `SIP=READY`.
+
+#### Option B — Zero-App WebSocket Calling on iPhone Safari or SIM-less Android (`WS API ($0)`)
+*Works out of the box with zero VoIP accounts (`WS_API=READY`).*
+1. **Home Wi-Fi:** Open **Remote Control** in P.A.I. and scan the QR code with your iPhone (accept the self-signed HTTPS warning once so iPhone Safari allows microphone access; P.A.I. serves HTTPS on `:8000` and auto-steps to `:8002` if `:8000` is busy).
+2. **Away From Home / Lock-Screen Alert *(Optional)*:**
+   - Install free **ntfy** on iPhone, subscribe to a unique topic name, and enter it under **`SETUP` → `ntfy.sh Push Topic`**.
+   - Optionally expose P.A.I. via a free **Tailscale** or **Cloudflare Quick Tunnel** `https://...` URL and paste it in **`SETUP` → `Public WSS Base URL`**.
+3. When P.A.I. rings via `WS API`, tap the push notification or incoming-call card and press the green **`Answer`** button. *(Works identically on a Wi-Fi-only **SIM-less Android** as a wireless desk phone.)*
+
+#### Option C — Calling Normal `+91...` Mobile Numbers via Your iPhone eSIM (`iPhone eSIM HFP`)
+*Uses your iPhone’s own cellular carrier minutes over Bluetooth HFP (`$0` extra API fee).*
+1. On Windows 11, open **Phone Link** → choose **iPhone** → scan the QR code to pair Bluetooth & Contacts.
+2. Keep your iPhone nearby with Bluetooth connected so Windows Sound devices show **`Paired iPhone Hands-Free HF Audio`**.
+3. In P.A.I. **`OPS.06 → CALLS`**, click **`PREFLIGHT`** to verify `iPhone_HFP=READY` *(if your iPhone uses a custom Bluetooth name instead of "iPhone", enter it in **`SETUP` → `iPhone BT Name Hint`**)*.
+4. **Apple iOS Rules to Know:** Keep your iPhone nearby & unlocked/awake if iOS asks for call confirmation, and keep Windows Phone Link’s active call popup open until the call finishes.
+
+#### Option D — Calling Normal Mobile Numbers via an Android Phone with a SIM (`Android ADB HFP`)
+1. Put an active SIM in the Android phone, enable **Developer Options → USB Debugging**, connect via USB (or `adb connect <phone_ip>:5555`), and accept the RSA prompt (`adb.exe` is already bundled under `%LOCALAPPDATA%\PAI\platform-tools\adb.exe`).
+2. Pair the Android phone with Windows Bluetooth so call audio uses Windows Hands-Free (`HFP`).
+3. Verify `Android_ADB=READY` via **`PREFLIGHT`**. *(If your Android has no SIM, use Options A, B, or C instead.)*
+
+### 4. How to Place Calls & Save Contacts
+- **Save Phone Numbers or SIP Contacts (by voice or tool):**
+  - *"Save contact Rohit +919876543210"*
+  - *"Save contact Boss sip:prosun@sip.linphone.org"*
+- **Call Examples:**
+  - *Check-in:* Click **`CALL BOSS`** or say **`"PAI, call Boss and check if he is busy"`** → Opens in English (*"Hello, boss. Are you busy?"*) and adapts automatically if you answer in Hindi, Bengali, etc.
+  - *Project Update:* Type an update in the message box and click **`CALL BOSS`**, or say **`"Call Boss and give a small update about the robotics project"`**.
+  - *Mail Shortlist Alert:* Click **`MAIL ALERT`** or say **`"Check my mail and prepare a shortlist call"`** → Reads unread Gmail interview alerts and drafts `"Hello, boss. I've checked your mail — <company> shortlisted you for their interview for <role>."`
+  - *Third-Party Relay:* Enter `Rohit` (or `+919876543210`) in Target, type the message, click **`RELAY MSG`** (or speak it) → `"Hello Rohit. I'm PAI, Prosun's assistant. He asked me to deliver this message: ..."`
+- **End a Call:** Click red **`HANGUP`** in `OPS.06 → CALLS` or say **`"Hang up the call"`**. Past transcripts appear in the call log list and sync to PostgreSQL (`call_transcript_records`).
+
+---
+
 ## 📋 Requirements & OS Compatibility
 
 | Component | Specification | Supported Systems | Notes |
@@ -294,54 +369,64 @@ python main.py
 
 ## 🗂️ Project Structure
 
-```
+```text
 PAI/
-├── main.py                   # Core execution loop: Gemini Live API session, audio I/O & tool dispatch
-├── ui.py                     # PyQt6 HUD: avatar renderer, waveform, activity log, settings drawers
-├── setup.py                  # OS-aware dependency installer and environment verification
-├── requirements.txt          # Python packages with platform-specific environment markers
-├── .gitignore                # Protects local API keys, memory databases, and TLS certificates
-├── plugins/                  # User plugins directory (auto-discovered on startup)
-│   └── _template.py          # Reference template for creating custom skills
-├── actions/                  # Core bundled action modules (computer and system controllers)
-│   ├── web_search.py         # Multi-mode grounded web search (Gemini + DuckDuckGo)
-│   ├── screen_processor.py   # Screen capture & webcam vision analysis
-│   ├── background_monitor.py # Scheduled topic and news monitor
-│   ├── proactive.py          # Context-aware proactive notifications & morning brief
-│   ├── reminder.py           # OS-native notification reminders
-│   ├── system_monitor.py     # Hardware telemetry (CPU, RAM, GPU, temperature)
-│   ├── computer_settings.py  # Audio volume, display brightness, network, power
-│   ├── computer_control.py   # Keyboard shortcuts, mouse input, window control
-│   ├── open_app.py           # Cross-platform application launcher
-│   ├── browser_control.py    # Playwright-driven browser automation
-│   ├── file_controller.py    # Local file operations with undo support
-│   ├── file_processor.py     # Document summarization and content extraction
-│   ├── send_message.py       # WhatsApp, Telegram, and communication integrations
-│   ├── weather_report.py     # Real-time weather reporting
-│   ├── video_player.py       # Dual-stream HUD media player
-│   └── desktop.py            # Desktop organization and workspace management
-├── memory/                   # State, configuration, and persistent memory
-│   ├── memory_manager.py     # Long-term knowledge base manager (`long_term.json`)
-│   ├── config_manager.py     # Local settings and credential loader (`api_keys.json`)
-│   └── long_term.json        # Persistent user memory store (git-ignored)
-├── core/                     # Internal subsystems & foundational engines
-│   ├── gemini.py             # 9-model Gemini ladder, failover logic, and cooldown timers
-│   ├── prompt.txt            # System prompt templates and identity definitions
-│   ├── avatar.py             # Software avatar rendering engine (QPainter)
-│   ├── avatar_mesh.py        # 3D face geometry, mesh rigging, and interpolation
-│   ├── face_model.obj        # MediaPipe 468-vertex 3D facial model
-│   ├── viseme.py             # Viseme synthesis & formant-to-mouth mapping
-│   ├── echo.py               # Self-echo detection and acoustic guard
-│   ├── hotkey.py             # Push-to-talk global/windowed hotkey engine
-│   ├── undo.py               # Unified reverse-action transaction journal
-│   ├── confirm.py            # Security confirmation token gate for destructive actions
-│   ├── audio_devices.py      # Host audio API probe and sink measurement engine
-│   ├── plugin_loader.py      # Plugin discovery, dependency check, and sandbox loader
-│   ├── action_loader.py      # Core actions loader
-│   └── wake_word.py          # Offline "Hey PAI" wake word detection thread
-└── config/                   # Local configuration and secure assets
-    ├── api_keys.json         # API keys and user preferences (git-ignored)
-    └── certs/                # Local self-signed TLS certificates for mobile dashboard (git-ignored)
+├── main.py                      # Core loop: Gemini Live API, audio I/O, Ollama failover & tool dispatch
+├── ui.py                        # PyQt6 HUD (d.23.54.v · Pi-Dell 2.2 · sys.knot.5.2/v), waveform & deck buttons
+├── setup.py                     # OS-aware dependency installer and environment verification
+├── requirements.txt             # Python packages with platform-specific environment markers
+├── actions/                     # 32 auto-discovered active action modules (+ 4 internal subsystem modules)
+│   ├── autonomous_think.py      # Deep continuous tactical thinking engine (v2.0.0)
+│   ├── autonomous_workflows.py  # Unattended away-from-room DAG pipelines & Creator approval holds (v2.0.0)
+│   ├── phone_call.py            # Multi-transport $0 calling: Free SIP, Full-Duplex WS API, iPhone HFP & Android HFP (v2.1.0)
+│   ├── computer_control.py      # Direct I/O + Observe->Plan->Act->Verify autonomous desktop tasks (v2.0.0)
+│   ├── social_manager.py        # Multi-platform social campaign planner, scheduler & gated publishing (v2.0.0)
+│   ├── sales_tracker.py         # Sales ingestion (CSV/XLSX/JSON/Gmail) & IsolationForest anomaly insights (v2.0.0)
+│   ├── visual_intelligence.py   # Dual-GPU Visual Engine action interface (ComfyUI / SAM2 / SF3D)
+│   ├── holo_studio.py           # Native PyQt6 3D Holographic Studio launcher (.glb/.obj/.stl & SDXL, v2.1.0)
+│   ├── dev_mode.py & dev_agent.py  # Cybernetic Dev Mode HUD + workspace AST indexer & sandboxed runner
+│   ├── cognition_control.py     # Persistent cognition & empathy action controller
+│   ├── iot_hub.py               # Zero-cost MQTT / LAN HTTP / Wake-on-LAN / TinyTuya IoT controller
+│   ├── tactical_advisor.py      # ML telemetry & routine predictor controller
+│   ├── physical_control.py      # OpenCV motion/presence + Qwen2.5-VL physical robot safety bounds
+│   ├── intel_dashboard.py       # Native dashboard telemetry & status card actions
+│   ├── code_helper.py & leetcode_solver.py  # Code assistance & algorithmic problem solver
+│   ├── web_search.py            # Multi-mode grounded web search (Gemini + DuckDuckGo)
+│   ├── open_app.py & browser_control.py     # Cross-platform app launcher & Playwright automation
+│   ├── file_controller.py & file_processor.py # Undo-journaled file ops & document extraction
+│   ├── computer_settings.py & desktop.py    # Volume, brightness, network, power & desktop workspaces
+│   ├── send_message.py & reminder.py        # Messaging integrations & OS-native reminders
+│   ├── weather_report.py & location.py      # Real-time weather & geolocation lookup
+│   ├── flight_finder.py & game_updater.py   # Travel query & game library update automation
+│   ├── video_player.py & youtube_video.py   # Floating holographic HUD media player & YouTube playback
+│   └── background_monitor.py, proactive.py, screen_processor.py, system_monitor.py  # Internal/subsystem modules
+├── plugins/                     # 3 active hot-loaded plugins (gmail_reply, gods_eye_view, whatsapp_reply)
+├── cognitive_engine/            # Autonomous AI & Operations backends (PostgreSQL + local JSON)
+│   ├── cognition/               # Episodic TF-IDF recall, empathy smoothing & CognitiveMemoryFact
+│   ├── iot/                     # MQTT/HTTP/WoL IoT device broker & state persistence
+│   ├── tactical/                # IsolationForest anomaly detection & routine modeling
+│   ├── physical/                # OpenCV + Qwen2.5-VL + MuJoCo safety bounds & E-Stop
+│   ├── social/                  # SocialCampaign, SocialPost, SocialMetricRecord & analytics
+│   ├── sales/                   # SalesRecord, SalesInsight, CSV/XLSX/Gmail parser & anomaly engine
+│   └── workflows/               # PresenceDetector (Win32 idle/lock/cam) & AutonomousWorkflowEngine
+├── visual_engine/               # Dual-GPU Visual Intelligence Engine (HP Omen + Lenovo Legion 5i)
+├── memory/                      # Durable state, config & consolidated long-term memory stores
+├── core/                        # Subsystems, holographic widgets & security custody
+│   ├── holo_ops_widget.py       # Native 6-tab Operations Deck (OPS.06: Calls/Memory/Control/Social/Sales/Autopilot)
+│   ├── holo_cognitive_widget.py # Native Sovereign Deck (SOV.05: Cognition/IoT/Tactical/Physical CV)
+│   ├── holo_3d_viewer.py        # Pure-Python .glb/.obj/.stl renderer & MediaPipe hand gestures
+│   ├── telephony/               # audio_utils, sip_transport ($0 Linphone), ws_call_transport, iphone_phonelink_bridge, android_hfp_bridge, mail_alert_watcher
+│   ├── desktop_agent.py         # Bounded UIA + Vision Observe->Plan->Act->Verify controller
+│   ├── memory_consolidator.py   # Automatic cross-restart fact extraction & Postgres/JSON sync
+│   ├── fast_router.py           # <100 ms local fast-path router for deterministic commands
+│   ├── latency_tracker.py       # Rolling thread-safe latency telemetry (`side_call`, `offline`, `live`)
+│   ├── security.py & biometrics.py & security_vault.py  # sys.knot.5.2/v biometric & HMAC guard
+│   ├── gemini.py & ollama_offline.py                    # Pooled 6-tier REST/Live ladder & streamed Ollama
+│   ├── confirm.py & undo.py                             # Approval gates & undo journal
+│   ├── plugin_loader.py & action_loader.py              # Auto-discovery & AST integrity checks
+│   └── avatar.py, reactor_orb.py, viseme.py, wake_word.py, echo.py, hotkey.py
+├── tests/                       # Phase & regression pytest/unittest suites (v2.0 Phases 1–7, C1–C4, Core)
+└── config/                      # API keys, TLS certs, biometric vault & integrity.sig (`80` files)
 ```
 
 ---
@@ -637,7 +722,60 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
 
 ---
 
-## Apex Autonomy Update v2.0
+## Pi-Dell 2.2 (Apex Autonomy · Build `d.23.54.v` · Security `sys.knot.5.2/v` · 2027-01-02 17:42)
+
+### Complete Guide, Examples, Live Demo & Visual Preview
+
+Everything runs **natively inside P.A.I.’s PyQt6 Holographic HUD** (`d.23.53.v` header badge, `⚡ OPS` → `OPS.06 // HoloOpsWidget` alongside `◈ 3D` and `❖ DECK`) — **zero HTML or localhost web views added**.
+
+#### Visual Preview — Native PyQt6 Holographic Operations Deck (`OPS.06`)
+
+![P.A.I. Main HUD Showing Build d.23.53.v & OPS.06 Floating Deck](image/demo_pai_mainwindow_ops.png)
+*P.A.I. Main HUD showing active build `d.23.53.v`, header controls (`◈ 3D`, `❖ DECK`, `⚡ OPS`), and the live `OPS.06` Operations Deck.*
+
+| `OPS.06 → CALLS` | `OPS.06 → MEMORY` | `OPS.06 → CONTROL` |
+| :---: | :---: | :---: |
+| ![OPS.06 CALLS Tab — Live ADB + Bluetooth HFP Dialer & Preflight](image/demo_ops_tab_calls.png) | ![OPS.06 MEMORY Tab — Consolidated Cross-Restart Facts & Pinned Entries](image/demo_ops_tab_memory.png) | ![OPS.06 CONTROL Tab — Observe -> Plan -> Act -> Verify Execution Trace](image/demo_ops_tab_control.png) |
+| **Live ADB + Bluetooth HFP Dialer & Preflight** | **Consolidated Cross-Restart Facts & Pinned Entries** | **Observe → Plan → Act → Verify Execution Trace** |
+
+| `OPS.06 → SOCIAL` | `OPS.06 → SALES` | `OPS.06 → AUTOPILOT` |
+| :---: | :---: | :---: |
+| ![OPS.06 SOCIAL Tab — 4-Platform Campaign Queue & Analytics Metrics](image/demo_ops_tab_social.png) | ![OPS.06 SALES Tab — QPainter Revenue Chart & IsolationForest Anomaly Detection](image/demo_ops_tab_sales.png) | ![OPS.06 AUTOPILOT Tab — Room Presence Monitor & Pending Creator Approval Queue](image/demo_ops_tab_autopilot.png) |
+| **4-Platform Campaign Queue & Analytics Metrics** | **`QPainter` Revenue Chart & `IsolationForest` Anomaly Detection** | **Room Presence Monitor & Pending Creator Approval Queue** |
+
+#### Detailed Breakdown of All 7 Capabilities + Concrete Examples
+
+1. **Real Phone Calls (`actions/phone_call.py` + `core/telephony/`):**
+   - **Architecture:** Zero-cost cellular dialing via Google `adb.exe` (`v37.0.3` at `C:\Users\prosu\AppData\Local\PAI\platform-tools\adb.exe`) + bidirectional audio over Windows Bluetooth Hands-Free (`bthhfenum.sys`). Opens **Turn 1 in English**, listens & detects callee spoken language, adapts subsequent turns in that language via `edge-tts`/SAPI, and enforces `CREATOR_ONLY_TOOLS` + `confirm.py` confirmation custody before dialing.
+   - **Verified Live Hardware Preflight:** Reported **`ready: true`** with both Android ADB and Bluetooth HFP endpoints connected cleanly (`missing: []`).
+   - **Examples:**
+     - *Boss check-in:* `"Hello, boss. Are you busy?"` → Callee replies in Hindi (`"Haan bolo, kya update hai?"`) → PAI switches seamlessly to Hindi (`"Sir, Phase 3 complete ho gaya hai."`).
+     - *Mail shortlist alert:* Gmail scan on `careers@nvidia.com` (`Subject: Interview Invitation from Nvidia`) builds: `"Hello, boss. I've checked your mail — Nvidia shortlisted you for their interview for Robotics AI Engineer."`
+     - *Third-party relay:* `"Hello Rohit. I'm PAI, Prosun's assistant. He asked me to deliver this message: Please push the robotics CAD repo tonight."`
+2. **Hardened Persistent Memory (`core/memory_consolidator.py` + `CognitiveMemoryFact`):**
+   - **Architecture:** `MemoryConsolidator` automatically extracts typed facts (`identity`, `preferences`, `projects`, `relationships`, `contacts`, `wishes`, `notes`) in `<2 ms` per user turn across both Gemini Live and offline Ollama, syncs to PostgreSQL table `cognitive_memory_facts`, archives consumed session summaries via `session_archive`, exempts pinned facts from trims, and isolates guest `normal` chats away from Creator memory.
+   - **Example:** Utterance `"I prefer Stark cyan HUD themes. I am building dual-GPU local Visual Intelligence. Save contact Rohit +919876543210."` automatically extracts and persists 3 typed facts across cold restarts.
+3. **Response Latency Optimization (`core/gemini.py`, `core/ollama_offline.py`, `core/fast_router.py`, `memory/config_manager.py`):**
+   - **Measured Before vs After Benchmarks:**
+     - `gemini.call` (`FAST`): **`5,266.9 ms` → `356.8 ms` pooled (`93.2%` faster) / `1,258.3 ms` cold (`76.1%` faster)**
+     - `fast_route` local deterministic commands (`mute`, `unmute`, `volume`, `open_app`): **`~1,800 ms` LLM round-trip → `80.0 ms` warm (`95.5%` faster)**
+     - `OllamaOfflineEngine` (`llama3:latest` CPU RAM): **`10,483.7 ms` cold / `~4,470 ms` warm non-stream → `1,523.7 ms` warm streamed TTFA (`66.0%–85.5%` faster)**
+     - Aggressive Gemini Live Tuning enabled: `turn_tuning.enabled=True` (`silence_ms=320`, `end_sensitivity=high`), `proactive_audio=False`, `thinking_enabled=False`, `CHUNK_SIZE=512`, `48 ms` initial playback burst (`~794.4 ms` external Gemini server TTFA floor).
+4. **Autonomous Multi-Step Desktop Control (`core/desktop_agent.py` + `actions/computer_control.py`):**
+   - **Architecture:** Closed-loop `Observe -> Plan -> Act -> Verify` agent combining Win32 `EnumWindows` (`<15 ms`), depth-3 `pywinauto` UIA control trees, `mss` screen captures, `Gemini FAST` / `Qwen2.5-VL 3B` planning, post-step delta verification, `ESC` abort, and `confirm.py` risk gating (`delete`, `payment`, `submit payment`, `purchase`, `publish`).
+   - **Example:** `inspect_ui` returns live foreground HWND controls cleanly, and `run_task` logs verified steps inside `OPS.06 → CONTROL`.
+5. **Unified Social Media Manager (`cognitive_engine/social/` + `actions/social_manager.py`):**
+   - **Architecture:** Campaign planner, post queue, ComfyUI SDXL artwork linker, and engagement CSV/API analytics across **Instagram, Facebook, LinkedIn, X, YouTube, and Local Studio**, stored in PostgreSQL (`social_campaigns`, `social_posts`, `social_metrics`), requiring `confirm.py` before API publish or opening the authenticated browser composer honestly as `composer_ready`.
+   - **Demo Output:** Planned 4 cross-platform posts (`2027-01-02`–`05`); tracked `4,050` impressions, `476` engagements (`11.75% ER`, `5.31% CTR`, `Top: youtube`).
+6. **Sales Tracking & Automatic Insights (`cognitive_engine/sales/` + `actions/sales_tracker.py`):**
+   - **Architecture:** CSV/XLSX/JSON/Gmail receipt ingestion into `sales_records` + `sales_insights`, `scikit-learn` `IsolationForest` anomaly detection, and native `QPainter` sparkline chart inside `OPS.06 → SALES`.
+   - **Demo Output:** 7 ledger deals generated `"Revenue: USD 1,650.00 (6 won / 7 total, Win 85.7%, Growth +217.7%). Top: PAI Enterprise via linkedin. Alerts: 1 anomaly day(s)"`, highlighting `2027-01-06` (`$940.00` vs `$275.00` avg).
+7. **Autonomous Workflows While Away (`cognitive_engine/workflows/` + `actions/autonomous_workflows.py`):**
+   - **Architecture:** `_run_autonomous_workflows()` monitors Win32 `GetLastInputInfo` + security/camera presence (`PresenceDetector`). Unattended queued tasks execute `Research -> Draft -> Review -> Schedule`, while outbound actions (`phone_call`, `social_manager`, `gmail_reply`) hold safely at `status="awaiting_approval"` for Creator biometric sign-off on return.
+
+#### Architecture Overview (`Pi-Dell 2.2` · Build `d.23.54.v` · Security `sys.knot.5.2/v`)
+- **Determinative Build `d.23.54.v` (`23` Major · `54` Minor):** Unifies Gemini Live Audio streaming, offline Ollama streaming (`llama3:latest` / `qwen2.5vl:3b`), dual-GPU Visual Intelligence (`ComfyUI SDXL` / `SAM 2.1` / `Stable Fast 3D`), Sovereign Mind Cognitive Engines (`C1–C4`), and `Pi-Dell 2.2` Operational Automation (`Phases 1–7` + Multi-Transport iPhone/Android Telephony) inside native PyQt6 holographic widgets.
+- **Security Architecture `sys.knot.5.2/v`:** `SecurityVault` DPAPI + Fernet encrypted biometric templates, HMAC-SHA256 integrity manifest covering **`80` files (`status: ok`)**, Creator 3D Face + Passive Voice biometric tiers (`CREATOR_ONLY_TOOLS`), `core/confirm.py` interactive draft/execution approval gates, and `ZERO_COST_MODE` enforcement.
 
 ### Phase 1 — Latency Optimization Core & Telemetry
 - **What Changed & Why:**
@@ -726,20 +864,44 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
   1. *`HoloFloatWidget` Internal Palette Helper Naming (`_pal` vs `_full_pal`):* `holo_ops_widget.py` initially imported `_pal` instead of `_full_pal` from `core/holo_widgets.py`, raising `ImportError` on test collection. **Fix:** Imported `_full_pal` cleanly matching `HoloSovereignWidget`.
   2. *Social Metrics Right-Edge Label Clipping (`OPS.06 SOCIAL` Tab):* `_soc_perf_lbl` omitted `setWordWrap(True)`, clipping `| Top: youtube` at the right edge of the holographic card. **Fix:** Enabled `setWordWrap(True)` and re-verified clean 2-line wrapping on offscreen render.
   3. *Leftmost Regex Alternation Leaving `"role of "` in Parsed Interview Role:* `_ROLE_RE` matched `shortlisted you for the` before checking `role of`, returning `"role of Robotics AI Engineer"`. **Fix:** Incorporated `(?:(?:role|position)\s+of\s+)?` directly inside the left alternation arm so `"Robotics AI Engineer"` extracts cleanly.
-- **Final Verified Release Gate (`Apex Autonomy Update v2.0`):**
+- **Final Verified Release Gate (`Pi-Dell 2.2 · d.23.53.v`):**
   - `v2.0 Phases 1–7` (`test_latency_v2`, `test_persistent_memory_v2`, `test_telephony_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_workflows_holo_v2`): **`28/28 passed`** (`11.16 s`, exit `0`; re-verified `test_telephony_v2` `4/4 passed` in `4.04 s` after final regex fix).
   - `Holo Cognitive + Visual + C1–C4` (`test_holo_cognitive_widgets` + `test_cognitive_c1..c4` + `test_social..workflows`): **`32/32 passed`** (`51.83 s`, exit `0`).
   - `Visual Engine Phase 1`: **`7/7 passed`** (`3.55 s`, exit `0`).
   - `Core Regression Suites` (`test_auto_reply`, `test_intel_dashboard`, `test_leetcode_solver`, `test_name_guard`, `test_whatsapp_fix`): **`33/33 passed`** (`11.97 s`, exit `0`).
+  - `Post-Spec-Sync HUD & Operations Gate` (`test_workflows_holo_v2`, `test_holo_cognitive_widgets`, `test_auto_reply`, `test_intel_dashboard`): **`28 passed, 1 warning in 8.69s`** (re-verified under `QT_QPA_PLATFORM=offscreen`, exit `0`; prior pre-README run `13.93 s`).
   - `test_wake_fix.py` standalone: **`10/10 OK`** (`6.399 s`).
   - `ActionRegistry`: **`32 active`** actions; `PluginRegistry`: **`3 active`** plugins; `SecurityVault`: **`80` signed files**, verified `status: ok`.
 
-### Pi-Dell 2.2 Specification & HUD Build Sync (`2027-01-02 16:53`)
+### Pi-Dell 2.2 Specification, Demo Integration & Version Tracking Sync (`2027-01-02 16:53` / `17:12`)
 - **What Changed & Why:**
-  - Synchronized P.A.I.’s live HUD version badge, window metadata, holographic deck status bar, and README specifications to the Creator’s active release metadata:
+  - Synchronized P.A.I.’s live HUD version badge, window metadata, holographic deck status bar, and README documentation to the Creator’s active release metadata:
     - Updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.53.v"`, `APP_PROTOCOL = "sys.knot.5.2/v"`, `APP_CODENAME = "Pi-Dell"`, `APP_UPDATE = "Pi-Dell 2.2"`, `APP_BUILD_TIME = "2027-01-02 16:53"`) and added structured tooltip metadata on the top-left HUD build label + window title.
     - Updated [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) status footer (`OPS.06 READY | d.23.53.v | Pi-Dell 2.2 | sys.knot.5.2/v`).
-    - Replaced legacy `D.20.1v` / `Pi ∂` / `Sys Knot 4.0.3-v` header badges in `PAI/README.md` with the `# PAI System Specifications Summary` (`d.23.53.v` / `Pi-Dell` / `sys.knot.5.2/v` / `Pi-Dell 2.2` / `2027-01-02 16:53`).
+    - Replaced legacy `D.20.1v` / `Pi ∂` / `Sys Knot 4.0.3-v` header badges and updated every stale section across `PAI/README.md`: `# PAI System Specifications Summary` (`d.23.53.v` / `Pi-Dell` / `sys.knot.5.2/v` / `Pi-Dell 2.2` / `2027-01-02 16:53`), `HEADER DECK CONTROLS`, `SECURITY & CORE STATUS`, `Resilient Six-Tier Model Fallback Ladder & Offline Failover`, `Pi-Dell 2.2 Model & Response Latency Benchmark`, `Subsystem Performance Telemetry`, the complete `Project Structure` tree (`32 active` actions, `3 active` plugins, `cognitive_engine/`, `visual_engine/`, `core/`, `tests/`, `config/`), and the unified `Pi-Dell 2.2` changelog.
+    - Integrated **all contents** of [`apex_v2_demo_and_preview.md`](file:///C:/Users/prosu/.gemini/antigravity/brain/0fdaaf47-a8bc-4d1d-8ded-20da9e6b803a/apex_v2_demo_and_preview.md) directly into `PAI/README.md` (`Complete Guide, Examples, Live Demo & Visual Preview`, all `7` `OPS.06` preview screenshots copied into `PAI/image/demo_*.png`, concrete capability examples & live demo outputs, `Architecture Overview`, and exact `*Description:*` specification fields) and codified the **`d.<MAJOR>.<MINOR>.v`** update rule (`23` major updates, `53` minor updates logged under `README.md`, `v` version suffix).
+- **Problems / Bugs Encountered & How Fixed:**
+  1. *Stale Middle-Section Badges, Model-Ladder Count & Incomplete Architecture Tree in `README.md`:* After upgrading the top badges and changelog, the HUD deck diagram, latency benchmark table, telemetry counters, `Nine-Tier Model Fallback Ladder` references (actually 6 tiers in `core/gemini.py` `_LADDERS` plus `LIVE_MODELS` and offline Ollama), and `Project Structure` tree (`25` listed actions vs `32 active` loaded) remained out of sync. **Fix:** Audited all sections against `core/gemini.py` and live startup logs, synchronized every active section and directory entry, and preserved historical changelogs (`Visual Engine`, `Dev Mode v1`, `Sovereign C1–C4`) untouched.
+  2. *Non-Portable Carousel Image Paths & Merged `23.53` Version Description:* `apex_v2_demo_and_preview.md` referenced artifact PNGs via `C:/Users/...` paths inside a custom `carousel` fence, and `Main System Version Breakdown` originally lacked separate Major (`23`) vs Minor (`53`) counter semantics. **Fix:** Copied all `7` `demo_*.png` screenshots into `PAI/image/`, embedded them using portable Markdown tables (`image/demo_*.png`), and documented the exact `d.<MAJOR>.<MINOR>.v` tracking protocol so every future major or minor update increments cleanly across `README.md`, `ui.py`, and `core/holo_ops_widget.py`.
+  3. *Post-Sync Integrity & HUD Test Re-Verification:* After updating [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py), [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py), and copying preview assets into `PAI/image/`, `SecurityVault` manifest signatures and HUD regression tests needed re-verification. **Fix:** Verified all **`80`** protected files (`VAULT_OK=True`, `status: ok`) and re-verified HUD/Operations regression tests (`28 passed, 1 warning in 8.69s`).
+
+### Minor Update #54 (`d.23.54.v`) — Multi-Transport Zero-Cost Telephony for iPhone & SIM-less Android (`2027-01-02 17:42`)
+- **What Changed & Why:**
+  - Expanded P.A.I.’s zero-cost live voice calling beyond SIM-required Android ADB (`AndroidHFPTransport`) so both **your primary iPhone (eSIM)** and **SIM-less Android** work seamlessly at `$0` extra API cost:
+    - Added [`core/telephony/audio_utils.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/audio_utils.py): shared `tts_to_pcm16()` (`edge-tts` + `miniaudio` decode + Windows SAPI fallback), pure-NumPy vectorized ITU-T G.711 μ-law (`PCMU`) codec, linear `16 kHz <-> 8 kHz` resampler, reusable `RmsVadCollector`, and local `config/api_keys.json['telephony']` helpers; refactored [`core/telephony/android_hfp_bridge.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/android_hfp_bridge.py) to reuse shared helpers without duplication.
+    - Added [`core/telephony/sip_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/sip_transport.py) (**`SipVoipTransport`**, `$0` forever): pure-Python RFC 3261 `REGISTER` / `INVITE` / `ACK` / `BYE` + RFC 2617 MD5 Digest auth (`UDP`/`TCP`/`TLS`) + RFC 5389 `STUN` NAT traversal + RFC 3550 `PCMU/8000` RTP audio so P.A.I. calls ring your **iPhone Linphone app natively via Apple CallKit + PushKit** over eSIM 5G/Wi-Fi anywhere.
+    - Added [`core/telephony/ws_call_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/ws_call_transport.py) (**`WebSocketCallTransport`**, `$0` forever) + **`CallRelayHub`** and mounted per-call secret-gated routes (`/call/{call_id}`, `/api/calls/{active,answer,hangup}`, `/ws/call/{call_id}`) in [`dashboard/server.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/dashboard/server.py) + incoming-call tap card in [`dashboard/static/app.html`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/dashboard/static/app.html), plus optional free `ntfy.sh` / Telegram Bot ring notifications.
+    - Added [`core/telephony/iphone_phonelink_bridge.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/iphone_phonelink_bridge.py) (**`IPhonePhoneLinkTransport`**): automates Windows 11 Microsoft Phone Link (`Microsoft.YourPhone`) UIA + paired `iPhone Hands-Free HF Audio` (`bthhfenum.sys`) to place real `+91...` carrier calls over your iPhone eSIM when paired near the PC, with strict honest preflight.
+    - Upgraded [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) (`v2.1.0`: smart `"auto"` transport selection, `configure_transport` with `[SECRET]` password masking, SIP URI + phone `save_contact`), upgraded `OPS.06 → CALLS` in [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) (`TRANSPORT` dropdown + native `SETUP` dialog + `d.23.54.v` status bar), updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.54.v"`, `APP_BUILD_TIME = "2027-01-02 17:42"`), added [`tests/test_telephony_multi_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_telephony_multi_transport.py), and added the step-by-step **Phone Calling User Manual** with [`image/ops_calls_manual.png`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/image/ops_calls_manual.png) in [README.md](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/README.md).
+- **Problems / Bugs Encountered & How Fixed:**
+  1. *Missing `ffmpeg` Breaking `pydub` Edge-TTS Decode on Windows:* `.venv` had `edge-tts` and `pydub` without `ffmpeg` (`ffmpeg=None`), causing MP3 decode to fail silently into English SAPI fallback. **Fix:** Used `miniaudio.decode(..., SampleFormat.SIGNED16, nchannels=1)` inside `audio_utils.py` for zero-`ffmpeg` native Hindi/Bengali/English PCM synthesis across all transports.
+  2. *FastAPI `422 Unprocessable Entity` Under `from __future__ import annotations`:* Importing `Request` and `WebSocket` lazily inside `mount_call_routes()` with postponed annotations caused FastAPI to treat `req: Request` as a required query field (`422`). **Fix:** Moved `FastAPI`/`Request`/`WebSocket` imports to module globals in `ws_call_transport.py`, fixing `200 OK` answers and `401` secret rejection cleanly.
+  3. *PostgreSQL Test Failures After Server Restart:* Prior background Docker daemons stopped across server restart (`ensure_*_tables() == False`). **Fix:** Restarted Docker Desktop and `docker compose -f docker-compose.visual.yml up -d` (`pai_visual_postgres`, `pai_visual_redis`, `pai_cognitive_mosquitto`) cleanly.
+  4. *`DashboardServer` Port `8000` Collision (`Errno 10048`) When Parallel P.A.I. Instance Held `8000/8001`:* Fixed port binding in [`dashboard/server.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/dashboard/server.py) via `_pick_free_port_pair()` so HTTPS/WSS `DashboardServer` automatically steps to the next clean even port pair (`8002/8003`, etc.) instead of crashing `self._dashboard = None`, keeping `WebSocketCallTransport` active.
+- **Verification (`d.23.54.v` · Minor #54 Gate):**
+  - `Multi-Transport Telephony & v2.0 + Core Batch 1` (`test_telephony_multi_transport`, `test_telephony_v2`, `test_workflows_holo_v2`, `test_latency_v2`, `test_persistent_memory_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_auto_reply`, `test_intel_dashboard`, `test_name_guard`): **`59 passed, 8 warnings in 17.75s`** (exit `0`).
+  - `Holo Cognitive + Visual + C1–C4 + Core Batch 2` (`test_holo_cognitive_widgets`, `test_cognitive_c1..c4`, `test_visual_phase1`, `test_leetcode_solver`, `test_whatsapp_fix`): **`36 passed, 2 warnings in 62.54s`** (exit `0`, prior to `dashboard/server.py` port fallback edit).
+  - `SecurityVault`: **`80` signed files**, verified `status: ok`.
 
 ---
 

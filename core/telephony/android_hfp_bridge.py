@@ -18,6 +18,15 @@ import numpy as np
 _CNW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
 
+from core.telephony.audio_utils import (  # noqa: E402
+    _EDGE_VOICE_BY_LANG,
+    _synth_edge_tts_mp3,
+    capture_hfp_utterance,
+    pcm16_to_wav_bytes,
+    play_tts_to_device,
+)
+
+
 def find_adb_exe() -> str | None:
     found = shutil.which("adb")
     if found:
@@ -125,19 +134,8 @@ def preflight_hardware_check() -> dict[str, Any]:
     }
 
 
-def pcm16_to_wav_bytes(pcm: np.ndarray, sr: int = 16000) -> bytes:
-    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(int(sr))
-        wf.writeframes(arr.tobytes())
-    return buf.getvalue()
-
-
 class CallTransport(ABC):
-    """Abstract bidirectional call transport so Android HFP and test harnesses share one FSM."""
+    """Abstract bidirectional call transport so Android, iPhone, SIP, and WS share one FSM."""
 
     name: str = "abstract"
 
@@ -160,35 +158,6 @@ class CallTransport(ABC):
     @abstractmethod
     def hangup(self) -> None:
         ...
-
-
-_EDGE_VOICE_BY_LANG = {
-    "english": "en-US-GuyNeural",
-    "hindi": "hi-IN-MadhurNeural",
-    "bengali": "bn-IN-BashkarNeural",
-    "spanish": "es-ES-AlvaroNeural",
-    "french": "fr-FR-HenriNeural",
-    "german": "de-DE-ConradNeural",
-    "turkish": "tr-TR-AhmetNeural",
-    "arabic": "ar-SA-HamedNeural",
-    "japanese": "ja-JP-KeitaNeural",
-    "portuguese": "pt-BR-AntonioNeural",
-    "italian": "it-IT-DiegoNeural",
-    "korean": "ko-KR-InJoonNeural",
-    "russian": "ru-RU-DmitryNeural",
-    "tamil": "ta-IN-ValluvarNeural",
-    "telugu": "te-IN-MohanNeural",
-}
-
-
-async def _synth_edge_tts_mp3(text: str, voice: str) -> bytes:
-    import edge_tts
-    comm = edge_tts.Communicate(text, voice=voice)
-    chunks = bytearray()
-    async for chunk in comm.stream():
-        if chunk.get("type") == "audio":
-            chunks.extend(chunk["data"])
-    return bytes(chunks)
 
 
 class AndroidHFPTransport(CallTransport):
@@ -259,71 +228,19 @@ class AndroidHFPTransport(CallTransport):
         return False, "Timed out waiting for call connection."
 
     def speak(self, text: str, language: str = "English") -> None:
-        if not (text or "").strip():
-            return
-        import sounddevice as sd
-        lang_key = (language or "english").strip().lower()
-        voice = _EDGE_VOICE_BY_LANG.get(lang_key, "en-US-GuyNeural")
         try:
-            import asyncio
-            mp3 = asyncio.run(_synth_edge_tts_mp3(text, voice))
-            if mp3:
-                from pydub import AudioSegment
-                seg = AudioSegment.from_file(io.BytesIO(mp3), format="mp3").set_channels(1).set_frame_rate(16000)
-                pcm = np.array(seg.get_array_of_samples(), dtype=np.int16)
-                sd.play(pcm, samplerate=16000, device=self._out_dev)
-                sd.wait()
-                return
-        except Exception:
-            pass
-        # Offline fallback: Windows SAPI into chosen output device
-        try:
-            import base64
-            from core.ollama_offline import _PersistentPSWorker, _SAPI_TTS_PS
-            w = _PersistentPSWorker(_SAPI_TTS_PS)
-            if w.start():
-                res = w.call(base64.b64encode(text.encode("utf-8")).decode("ascii"))
-                w.stop()
-                b64 = (res or {}).get("pcm_b64")
-                if b64:
-                    pcm = np.frombuffer(base64.b64decode(b64), dtype=np.int16)
-                    sd.play(pcm, samplerate=24000, device=self._out_dev)
-                    sd.wait()
+            play_tts_to_device(text, language=language, out_dev=self._out_dev, target_sr=16000)
         except Exception as e:
             print(f"[Telephony] TTS playback error: {e}")
 
     def listen(self, timeout_s: float = 9.0) -> tuple[bytes, int]:
-        import sounddevice as sd
-        sr = 16000
-        blk = 320  # 20 ms frames
-        frames: list[np.ndarray] = []
-        voiced = 0
-        silence = 0
-        started = False
-        max_blocks = int(timeout_s * sr / blk)
-        try:
-            with sd.InputStream(samplerate=sr, channels=1, dtype="int16", blocksize=blk, device=self._in_dev) as st:
-                for _ in range(max_blocks):
-                    if not self._active:
-                        break
-                    data, _ = st.read(blk)
-                    arr = data[:, 0].copy()
-                    rms = float(np.sqrt(np.mean((arr.astype(np.float32) / 32768.0) ** 2)))
-                    if rms > 0.012:
-                        started = True
-                        voiced += 1
-                        silence = 0
-                        frames.append(arr)
-                    elif started:
-                        frames.append(arr)
-                        silence += 1
-                        if silence >= 30 and voiced >= 6:  # ~600 ms trailing pause
-                            break
-        except Exception as e:
-            print(f"[Telephony] HFP capture error: {e}")
-        if not frames or voiced < 4:
-            return b"", sr
-        return pcm16_to_wav_bytes(np.concatenate(frames), sr=sr), sr
+        return capture_hfp_utterance(
+            in_dev=self._in_dev,
+            is_active_fn=lambda: self._active,
+            timeout_s=timeout_s,
+            sr=16000,
+            label="AndroidHFP",
+        )
 
     def hangup(self) -> None:
         self._active = False
