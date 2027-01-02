@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from typing import Any
 
 from core import confirm as confirm_gate
@@ -243,6 +244,15 @@ def phone_call(
                 if k == "sip_port":
                     val = int(val)
                 updates[k] = val
+        if "sip_default_target" in updates:
+            dom = str(updates.get("sip_domain") or updates.get("sip_server") or load_telephony_config().get("sip_domain") or "sip.linphone.org")
+            cleaned_sip = normalize_sip_uri(str(updates["sip_default_target"]), dom)
+            if not cleaned_sip:
+                return (
+                    f"Invalid iPhone Target SIP URI: {updates['sip_default_target']!r}. "
+                    "Must be a single clean address like sip:probanjee@sip.linphone.org."
+                )
+            updates["sip_default_target"] = cleaned_sip
         if not updates:
             return "Provide at least one telephony config field (e.g. default_transport, sip_username, sip_default_target, ntfy_topic)."
         save_telephony_config(updates)
@@ -337,40 +347,56 @@ def phone_call(
             user_message=str(params.get("user_message") or params.get("message") or ""),
         )
 
-        if not params.get("skip_confirm"):
-            decision = confirm_gate.request_draft(
-                title=f"CONFIRM OUTBOUND CALL ({tr.name.upper()})",
-                recipient=f"{disp_name} ({dial_target})",
-                initial_text=opener,
-                timeout=90.0,
-            )
+        def _execute_confirmed_call(approved_opener: str) -> str:
+            global _ACTIVE_TRANSPORT
+            final_text = (approved_opener or opener).strip() or opener
+            with _ACTIVE_LOCK:
+                _ACTIVE_TRANSPORT = tr
+            if player and hasattr(player, "write_log"):
+                player.write_log(f"[CALL:{tr.name}] Dialing {disp_name} ({dial_target})...")
+            try:
+                eng = MultilingualCallEngine(
+                    tr,
+                    on_event=(lambda r: player.write_log(f"[CALL:{tr.name}] {r['status']} — {r['summary'][:80]}"))
+                    if (player and hasattr(player, "write_log")) else None,
+                )
+                res = eng.run_call(
+                    phone_number=dial_target,
+                    contact_name=disp_name,
+                    scenario=scenario,
+                    opening_script=final_text,
+                    extra_context=proj_upd,
+                    max_turns=int(params.get("max_turns") or 4),
+                )
+                return f"Call {res['status']} via {tr.name} with {disp_name}: {res['summary']}"
+            finally:
+                with _ACTIVE_LOCK:
+                    if _ACTIVE_TRANSPORT is tr:
+                        _ACTIVE_TRANSPORT = None
+
+        if params.get("skip_confirm"):
+            return _execute_confirmed_call(opener)
+
+        def _on_cancel_call(reason: str) -> None:
+            if player and hasattr(player, "write_log"):
+                player.write_log(f"[CALL:{tr.name}] Call to {disp_name} cancelled ({reason}).")
+
+        decision = confirm_gate.request_draft(
+            key=f"phone_call_{uuid.uuid4().hex[:8]}",
+            title=f"CONFIRM OUTBOUND CALL ({tr.name.upper()})",
+            channel="phone call",
+            recipient=f"{disp_name} ({dial_target})",
+            incoming_text=f"Scenario: {scenario} | Transport: {tr.name}",
+            draft_text=opener,
+            run_draft=_execute_confirmed_call,
+            on_cancel=_on_cancel_call,
+            timeout_s=90.0,
+        )
+        if isinstance(decision, dict):
             if not decision.get("approved"):
                 return f"[CONFIRMATION_CANCELLED] Outbound call to {disp_name} was not approved."
-            opener = str(decision.get("text") or opener).strip()
-
-        with _ACTIVE_LOCK:
-            _ACTIVE_TRANSPORT = tr
-        if player and hasattr(player, "write_log"):
-            player.write_log(f"[CALL:{tr.name}] Dialing {disp_name} ({dial_target})...")
-        try:
-            eng = MultilingualCallEngine(
-                tr,
-                on_event=(lambda r: player.write_log(f"[CALL:{tr.name}] {r['status']} — {r['summary'][:80]}"))
-                if (player and hasattr(player, "write_log")) else None,
-            )
-            res = eng.run_call(
-                phone_number=dial_target,
-                contact_name=disp_name,
-                scenario=scenario,
-                opening_script=opener,
-                extra_context=proj_upd,
-                max_turns=int(params.get("max_turns") or 4),
-            )
-            return f"Call {res['status']} via {tr.name} with {disp_name}: {res['summary']}"
-        finally:
-            with _ACTIVE_LOCK:
-                if _ACTIVE_TRANSPORT is tr:
-                    _ACTIVE_TRANSPORT = None
+            return _execute_confirmed_call(str(decision.get("text") or opener).strip())
+        return str(decision)
 
     return f"Unknown phone_call action: {action!r}"
 

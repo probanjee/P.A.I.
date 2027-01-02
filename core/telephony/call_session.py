@@ -213,6 +213,9 @@ class MultilingualCallEngine:
             self._save_record(rec)
             self._on_event(rec)
             return rec
+        if msg_dial:
+            rec["summary"] = msg_dial
+            self._on_event(rec)
 
         ok_ans, msg_ans = self.transport.wait_for_answer(timeout_s=25.0)
         if not ok_ans:

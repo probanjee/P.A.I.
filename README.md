@@ -2,7 +2,7 @@
 
 ### The Ultimate Cross-Platform Autonomous Personal AI Assistant — Engineered by Prosun Banerjee
 
-[![Current Build](https://img.shields.io/badge/System%20Build-d.23.54.v-purple?style=for-the-badge)](#pai-system-specifications-summary)
+[![Current Build](https://img.shields.io/badge/System%20Build-d.23.57.v-purple?style=for-the-badge)](#pai-system-specifications-summary)
 [![Core Project](https://img.shields.io/badge/Core%20Project-Pi--Dell-blue?style=for-the-badge)](#pai-system-specifications-summary)
 [![Security Patch](https://img.shields.io/badge/Security%20Patch-sys.knot.5.2%2Fv-emerald?style=for-the-badge)](#pai-system-specifications-summary)
 [![Update Name](https://img.shields.io/badge/Update%20Name-Pi--Dell%202.2-cyan?style=for-the-badge)](#pai-system-specifications-summary)
@@ -20,26 +20,26 @@ A real-time, autonomous voice AI that can hear, see, speak, and control your com
 
 This document outlines the specific system parameters defined by the Creator, Prosun Banerjee.
 
-- **Current System Build:** `d.23.54.v`
-  *Description:* Representing the current determinative build state of the assistant (`23` major updates, `54` minor updates under `README.md`, `v` version).
+- **Current System Build:** `d.23.57.v`
+  *Description:* Representing the current determinative build state of the assistant (`23` major updates, `57` minor updates under `README.md`, `v` version).
 - **Core Project Codename:** `Pi-Dell`
   *Description:* The foundational project designation defining the current operational phase.
 - **Security Patch Status:** `sys.knot.5.2/v`
   *Description:* The current version of the active security patch and firewall integration.
 - **Update Name:** `Pi-Dell 2.2`
   *Description:* The visual and feature release title encompassing the current AI enhancements.
-- **Build Timestamp:** `2027-01-02 17:42`
+- **Build Timestamp:** `2027-01-02 19:00`
 
-## Main System Version Breakdown (`d.<MAJOR>.<MINOR>.v` · Active: `d.23.54.v`)
+## Main System Version Breakdown (`d.<MAJOR>.<MINOR>.v` · Active: `d.23.57.v`)
 
-`d.23.54.v` follows PAI's strict determinative version tracking convention:
+`d.23.57.v` follows PAI's strict determinative version tracking convention:
 
 - **`d`:** Represents the **Determinative** versioning track, indicating unified system state tracking.
 - **`23` (Major Update Counter):** Represents **`23` completed Major Updates** across the P.A.I. core architecture.
-- **`54` (Minor Update Counter):** Represents **`54` completed Minor Updates** tracked and documented in this `README.md` under Major Update `23`.
+- **`57` (Minor Update Counter):** Represents **`57` completed Minor Updates** tracked and documented in this `README.md` under Major Update `23`.
 - **`v`:** Indicates standard **version** identifier suffix.
 
-> **Versioning & README Maintenance Rule:** Every single **major** or **minor** update must keep `README.md` (alongside [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) `APP_VERSION` and [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py)) synchronized with **what changed, why, problems/bugs encountered, and how they were fixed**. Minor updates increment the minor counter (`d.23.54.v` → `d.23.55.v`), and major updates increment the major counter and reset the minor counter (`d.24.0.v`).
+> **Versioning & README Maintenance Rule:** Every single **major** or **minor** update must keep `README.md` (alongside [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) `APP_VERSION` and [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py)) synchronized with **what changed, why, problems/bugs encountered, and how they were fixed**. Minor updates increment the minor counter (`d.23.57.v` → `d.23.58.v`), and major updates increment the major counter and reset the minor counter (`d.24.0.v`).
 
 ## Security Version Breakdown (sys.knot.5.2/v)
 
@@ -102,7 +102,7 @@ The PAI Heads-Up Display (HUD) provides complete real-time situational awareness
 - **ACTIVITY LOG (Top-Right):** Clean, real-time audit log of system events, tool invocations, audio statuses, and memory reads.
 - **FILE UPLOAD (Middle-Right):** Instant multi-modal drop zone supporting images, video, audio, PDFs, source code, and structured data files.
 - **COMMAND INPUT & CONTROLS (Bottom-Right):** Hybrid command input field, instantaneous `INTERRUPT [ESC]` button, and live microphone status indicator.
-- **HEADER DECK CONTROLS (Top-Left):** Active build badge (`d.23.54.v`), setup drawer (`⚙`), and native PyQt6 holographic toggles (`◈ 3D`, `❖ DECK`, `⚡ OPS`).
+- **HEADER DECK CONTROLS (Top-Left):** Active build badge (`d.23.57.v`), setup drawer (`⚙`), and native PyQt6 holographic toggles (`◈ 3D`, `❖ DECK`, `⚡ OPS`).
 - **SECURITY & CORE STATUS:** Enforced by `sys.knot.5.2/v` (`SecurityVault` HMAC-SHA256 manifest + Creator 3D Face & Passive Voice biometrics).
 
 ---
@@ -211,11 +211,11 @@ PAI is architected into modular, decoupled layers to maintain a strict separatio
 
 The architecture of PAI has been rigorously profiled and benchmarked across real-world workloads:
 
-### 1. Pi-Dell 2.2 Model & Response Latency Benchmark (`2027-01-02 17:42`)
+### 1. Pi-Dell 2.2 Model & Response Latency Benchmark (`2027-01-02 19:00`)
 
 Every live, offline, and side-call path has been profiled and hardened with dead-model pruning, keep-alive connection pooling, aggressive `320 ms` turn endpointing, sentence-sliced offline streaming, and a `<100 ms` local intent fast-path:
 
-| Execution Path / Tier | Baseline Before | Active `d.23.54.v` Result | Notes / Cooldown |
+| Execution Path / Tier | Baseline Before | Active `d.23.57.v` Result | Notes / Cooldown |
 | --- | --- | --- | --- |
 | **`gemini.call` (`FAST` · pooled)** | `5,266.9 ms` | **`356.8 ms`** (`1,258.3 ms` cold) | Dead `404` models removed; `turn_complete` early exit |
 | **Local Fast Router (`core/fast_router.py`)** | `~1,800 ms` LLM round-trip | **`80.0 ms`** warm | Unambiguous OS/media/app controls (`SecurityManager` gated) |
@@ -284,73 +284,116 @@ python main.py
 
 ---
 
-## 📞 Phone Calling User Manual (`OPS.06 → CALLS` · Zero-Cost Guide)
+## 📞 How to Make Phone Calls with P.A.I. (User Manual)
 
-P.A.I. (`d.23.54.v`) supports **live, two-way multilingual voice calls** at **`$0` extra API cost**: P.A.I. always greets in **English on Turn 1**, listens to the callee’s spoken response, automatically detects their language (e.g., Hindi, Bengali, Spanish, English), and continues conversing in that language.
+P.A.I. can call **you** or **other people**, speak with a real human-like voice, start the conversation in **English**, listen to the answer, automatically switch to **whatever language the person speaks** (Hindi, Bengali, English, Spanish, etc.), and save the transcript afterward — all with **`$0` paid calling APIs**.
 
 ![P.A.I. OPS.06 CALLS Operations Deck](image/ops_calls_manual.png)
-*Native PyQt6 Holographic `OPS.06 // CALLS` tab showing live 4-transport readiness, transport dropdown (`AUTO`), target/message inputs, `SETUP` button, and call controls.*
 
-### 1. Security Custody Before Every Call
-- **Creator Verification Required:** `phone_call` is locked inside `CREATOR_ONLY_TOOLS` (`sys.knot.5.2/v`). Unlock Creator Mode via **3D Face + Passive Voice** verification first.
-- **Confirmation Banner (`core/confirm.py`):** Before dialing out, P.A.I. opens **`CONFIRM OUTBOUND CALL`** on the HUD showing the callee, transport, and exact opening script so you can approve, edit, or cancel.
+---
 
-### 2. Understanding the `OPS.06 → CALLS` Controls
-- **Live Readiness Strip:** Shows real-time availability of all 4 zero-cost transports:
-  `SIP=UNSET | WS_API=READY | iPhone_HFP=UNPAIRED | Android_ADB=READY`
-- **Transport Selector Dropdown (`AUTO`):**
-  - `AUTO` — Picks the best ready transport automatically (`SIP iPhone` or `WS API` for calling you/Boss; `iPhone eSIM HFP` or `Android ADB HFP` when dialing external carrier numbers like `+91...`).
-  - `SIP iPhone ($0)` — Forces RFC 3261 SIP/RTP (`sip_voip`) to ring Linphone on iPhone.
-  - `WS API ($0)` — Forces P.A.I.’s built-in HTTPS/WSS bidirectional WebSocket call bridge (`api_ws`).
-  - `iPhone eSIM HFP` — Forces cellular dialing via Windows 11 Phone Link + iPhone Bluetooth HFP (`iphone_phonelink_hfp`).
-  - `Android ADB HFP` — Forces cellular dialing via USB/Wi-Fi ADB + Bluetooth HFP (`android_adb_hfp`, requires an active SIM in Android).
-- **Target Field:** Enter `Boss`, a saved contact name, `+91...` phone number, or `sip:user@sip.linphone.org`.
-- **Message Field:** Optional project update text (for `CALL BOSS`) or third-party relay message (for `RELAY MSG`).
-- **Action Buttons:** `PREFLIGHT` (refresh status) · `CALL BOSS` (English check-in / update) · `MAIL ALERT` (scan unread Gmail for interview shortlists) · `RELAY MSG` (deliver message to someone) · `HANGUP` (end active call) · `SETUP` (configure SIP, `ntfy.sh`, public WSS URL, or custom iPhone BT name).
+### Step 1: Pick the Method That Matches Your Phone (10-Second Guide)
 
-### 3. Step-by-Step Setup (Pick What Fits Your Devices)
+| What Phone You Have | What You Want to Do | Choose This Option | Extra Cost |
+| :--- | :--- | :--- | :--- |
+| **iPhone (with 5G/4G or Wi-Fi anywhere)** | P.A.I. rings **your iPhone lock screen** even away from home | **Option A — Free Linphone App (`SIP`)** | **`$0` forever** |
+| **iPhone or SIM-less Android (no extra app)** | Answer a quick P.A.I. call in your **phone browser** | **Option B — Browser / Companion (`WS API`)** | **`$0` forever** |
+| **iPhone near your Windows 11 PC** | P.A.I. dials **other people's normal mobile numbers (`+91...`)** using your iPhone eSIM | **Option C — Windows Phone Link (`iPhone HFP`)** | **`$0` extra** *(uses your SIM plan)* |
+| **Android phone WITH an active SIM** | P.A.I. dials **other people's normal mobile numbers (`+91...`)** using your Android SIM | **Option D — Android USB/Wi-Fi (`Android ADB`)** | **`$0` extra** *(uses your SIM plan)* |
 
-#### Option A — Free Forever iPhone Calling Anywhere (`SIP iPhone ($0)` + Linphone CallKit)
-*Best if your primary phone is an **iPhone (eSIM)** and you want calls to ring natively on your iPhone lock screen over 5G/Wi-Fi even when away from home.*
-1. Install the free **Linphone** app from the Apple App Store on your iPhone.
-2. Create **two free SIP accounts** on **`sip.linphone.org`** (zero cost, no credit card): one for your **iPhone** and one for **P.A.I.**
-3. Sign into the iPhone account inside **Linphone** and enable **Notifications**, **Push Notifications**, and **CallKit** in iOS/Linphone settings.
-4. On your PC inside P.A.I., open **`⚡ OPS` → `📞 CALLS` → `SETUP`** and fill in:
-   - **SIP Server ($0 Linphone):** `sip.linphone.org`
-   - **PAI SIP Username** & **PAI SIP Password** *(stored locally in `config/api_keys.json['telephony']`; never logged or echoed)*
-   - **iPhone Target SIP URI:** `sip:<your_iphone_username>@sip.linphone.org`
-5. Click **`Save`**, click **`PREFLIGHT`** → verify `SIP=READY`.
+> **Before Your First Call (Built-in Safety):**
+> 1. **Creator Lock:** Make sure P.A.I. has recognized you in **Creator Mode** (3D Face + Voice verified). Guest/normal users cannot place calls.
+> 2. **Approval Card:** Every time you ask P.A.I. to call someone, a confirmation banner pops up showing **who it is calling** and **what it will say**. Click **Confirm** (or edit the text first). P.A.I. never secretly dials without your permission.
 
-#### Option B — Zero-App WebSocket Calling on iPhone Safari or SIM-less Android (`WS API ($0)`)
-*Works out of the box with zero VoIP accounts (`WS_API=READY`).*
-1. **Home Wi-Fi:** Open **Remote Control** in P.A.I. and scan the QR code with your iPhone (accept the self-signed HTTPS warning once so iPhone Safari allows microphone access; P.A.I. serves HTTPS on `:8000` and auto-steps to `:8002` if `:8000` is busy).
-2. **Away From Home / Lock-Screen Alert *(Optional)*:**
-   - Install free **ntfy** on iPhone, subscribe to a unique topic name, and enter it under **`SETUP` → `ntfy.sh Push Topic`**.
-   - Optionally expose P.A.I. via a free **Tailscale** or **Cloudflare Quick Tunnel** `https://...` URL and paste it in **`SETUP` → `Public WSS Base URL`**.
-3. When P.A.I. rings via `WS API`, tap the push notification or incoming-call card and press the green **`Answer`** button. *(Works identically on a Wi-Fi-only **SIM-less Android** as a wireless desk phone.)*
+---
 
-#### Option C — Calling Normal `+91...` Mobile Numbers via Your iPhone eSIM (`iPhone eSIM HFP`)
-*Uses your iPhone’s own cellular carrier minutes over Bluetooth HFP (`$0` extra API fee).*
-1. On Windows 11, open **Phone Link** → choose **iPhone** → scan the QR code to pair Bluetooth & Contacts.
-2. Keep your iPhone nearby with Bluetooth connected so Windows Sound devices show **`Paired iPhone Hands-Free HF Audio`**.
-3. In P.A.I. **`OPS.06 → CALLS`**, click **`PREFLIGHT`** to verify `iPhone_HFP=READY` *(if your iPhone uses a custom Bluetooth name instead of "iPhone", enter it in **`SETUP` → `iPhone BT Name Hint`**)*.
-4. **Apple iOS Rules to Know:** Keep your iPhone nearby & unlocked/awake if iOS asks for call confirmation, and keep Windows Phone Link’s active call popup open until the call finishes.
+### Step 2: What Each Button on the Call Screen Does
 
-#### Option D — Calling Normal Mobile Numbers via an Android Phone with a SIM (`Android ADB HFP`)
-1. Put an active SIM in the Android phone, enable **Developer Options → USB Debugging**, connect via USB (or `adb connect <phone_ip>:5555`), and accept the RSA prompt (`adb.exe` is already bundled under `%LOCALAPPDATA%\PAI\platform-tools\adb.exe`).
-2. Pair the Android phone with Windows Bluetooth so call audio uses Windows Hands-Free (`HFP`).
-3. Verify `Android_ADB=READY` via **`PREFLIGHT`**. *(If your Android has no SIM, use Options A, B, or C instead.)*
+Open calls anytime by clicking **`⚡ OPS`** at the top-left of P.A.I. → **`📞 CALLS`**:
 
-### 4. How to Place Calls & Save Contacts
-- **Save Phone Numbers or SIP Contacts (by voice or tool):**
-  - *"Save contact Rohit +919876543210"*
-  - *"Save contact Boss sip:prosun@sip.linphone.org"*
-- **Call Examples:**
-  - *Check-in:* Click **`CALL BOSS`** or say **`"PAI, call Boss and check if he is busy"`** → Opens in English (*"Hello, boss. Are you busy?"*) and adapts automatically if you answer in Hindi, Bengali, etc.
-  - *Project Update:* Type an update in the message box and click **`CALL BOSS`**, or say **`"Call Boss and give a small update about the robotics project"`**.
-  - *Mail Shortlist Alert:* Click **`MAIL ALERT`** or say **`"Check my mail and prepare a shortlist call"`** → Reads unread Gmail interview alerts and drafts `"Hello, boss. I've checked your mail — <company> shortlisted you for their interview for <role>."`
-  - *Third-Party Relay:* Enter `Rohit` (or `+919876543210`) in Target, type the message, click **`RELAY MSG`** (or speak it) → `"Hello Rohit. I'm PAI, Prosun's assistant. He asked me to deliver this message: ..."`
-- **End a Call:** Click red **`HANGUP`** in `OPS.06 → CALLS` or say **`"Hang up the call"`**. Past transcripts appear in the call log list and sync to PostgreSQL (`call_transcript_records`).
+1. **Top Status Line (`SIP=UNSET | WS_API=READY | iPhone_HFP=UNPAIRED | Android_ADB=READY`)**
+   - **`READY`**: Ready to place calls right now.
+   - **`UNSET`**: Needs one-time free login info entered in **`SETUP`**.
+   - **`UNPAIRED`**: Phone is not connected over Bluetooth to your PC yet.
+2. **Dropdown Menu (`AUTO`):** Leave it on **`AUTO`** and P.A.I. picks the best ready connection automatically — or pick a specific method manually.
+3. **Left Text Box (`Boss, +91..., or sip:...`):** Type who you want to call (a saved name like `Boss` or `Rohit`, a phone number like `+919876543210`, or a SIP address).
+4. **Right Text Box (`Optional update / relay message...`):** Type an update or message you want P.A.I. to read aloud on the call.
+5. **Buttons:**
+   - **`SETUP`** — Opens the one-time setup popup for free SIP login or push alerts.
+   - **`PREFLIGHT`** — Refreshes the status line to check which phones are connected.
+   - **`CALL BOSS`** — Calls you right away (*"Hello, boss. Are you busy?"*, or shares the update you typed).
+   - **`MAIL ALERT`** — Scans your unread Gmail for job interview shortlists and prepares a call message for you.
+   - **`RELAY MSG`** — Calls the person in the left box and delivers your message from the right box.
+   - **`HANGUP`** *(Red)* — Ends the active call immediately.
+6. **Bottom Box (`No recorded phone calls yet.`):** Shows your past call history, call status, and detected language.
+
+---
+
+### Step 3: One-Time Setup Instructions
+
+#### Option A — Ring Your iPhone Lock Screen Anywhere (`$0` Forever via Free Linphone App)
+1. On your **iPhone**, install the free **Linphone** app from the App Store.
+2. Sign up for **two free accounts** on **`sip.linphone.org`** (no credit card needed):
+   - **Account 1** → For your **iPhone** (sign into Linphone on your iPhone with this account).
+   - **Account 2** → For **P.A.I.** (so P.A.I. can call Account 1).
+3. Inside your iPhone’s Linphone & iOS Settings, make sure **Notifications**, **Push Notifications**, **CallKit**, and **Microphone** are turned **ON** (this lets calls wake a locked iPhone).
+4. In P.A.I., go to **`⚡ OPS` → `📞 CALLS` → `SETUP`** and fill in:
+   - **SIP Server:** `sip.linphone.org`
+   - **PAI SIP Username & Password:** Your **Account 2** username and password.
+   - **iPhone Target SIP URI:** `sip:<Account1_username>@sip.linphone.org`
+5. Click **`Save`**, then click **`PREFLIGHT`**. Status changes to **`SIP=READY`**.
+
+#### Option B — Zero-App Phone Browser Call (`$0` Forever · Already `READY`)
+*(No external calling account needed — works on your iPhone or even a SIM-less Android on Wi-Fi.)*
+1. **Home Wi-Fi Pairing:** Click **Remote Control** inside P.A.I. and scan the QR code with your phone camera. When Safari/Chrome shows the local certificate notice once, tap **Continue / Visit Website** so microphone access works.
+2. **Answering Calls:** When P.A.I. places a call, a **`📞 Incoming PAI Voice Call`** card pops up on the P.A.I. Remote phone screen — tap **`📲 Tap to Answer Call`** and press the green **`Answer`** button.
+3. **Optional Lock-Screen Push Alerts Anywhere:** Install the free **ntfy** app on iPhone, subscribe to a private topic word (example: `pai-calls-prosun`), and paste that word in P.A.I. **`SETUP` → `ntfy.sh Push Topic`** (plus your free Tailscale or Cloudflare tunnel URL in **`Public WSS Base URL`** if calling away from home Wi-Fi).
+
+#### Option C — Dial Real `+91...` Numbers Using Your iPhone eSIM (Near PC Only)
+1. Open **Phone Link** on your Windows 11 PC, select **iPhone**, and scan the QR code with your iPhone Camera.
+2. Accept the Bluetooth pairing code on both screens and turn **Sync Contacts / Notifications ON** in iPhone Bluetooth settings for your PC.
+3. Keep your iPhone nearby with Bluetooth turned on. Click **`PREFLIGHT`** in P.A.I. until **`iPhone_HFP=READY`** appears.
+   - *Tip:* If you renamed your iPhone (not containing `"iPhone"`), type that name into **`SETUP` → `iPhone BT Name Hint`**.
+4. **Apple Restrictions to Keep in Mind:** Your iPhone must stay near the PC on Bluetooth, stay awake/unlocked if iOS asks permission before dialing, and you must keep the small Windows Phone Link call bar open until the call finishes.
+
+#### Option D — Dial Real `+91...` Numbers Using an Android Phone (Only If Android Has a SIM)
+1. Put a working SIM card into the Android phone, enable **USB Debugging** in Android **Developer Options**, plug it into your PC (or pair Wi-Fi ADB), and tap **Allow** on the phone prompt.
+2. Pair the Android phone with Windows **Bluetooth Settings** so call sound uses Windows Hands-Free audio.
+3. Click **`PREFLIGHT`** in P.A.I. and confirm **`Android_ADB=READY`**.
+
+---
+
+### Step 4: How to Use It Every Day (Buttons or Voice)
+
+#### 1. Save Contacts Once
+Say out loud or type in chat:
+- `"Save contact Rohit +919876543210"`
+- `"Save contact Boss sip:yourname@sip.linphone.org"`
+
+#### 2. Place a Call by Voice or Button
+- **Check in on you:** Say **`"PAI, call Boss and check if he's busy"`** (or click **`CALL BOSS`**)
+  - *P.A.I. says:* `"Hello, boss. Are you busy?"`
+- **Give a project update:** Type an update in the message box and click **`CALL BOSS`**, or say **`"Call Boss and give a small update about the project"`**
+- **Check Gmail for interview shortlists:** Click **`MAIL ALERT`** or say **`"Check my mail for interview shortlists"`**
+  - *P.A.I. prepares:* `"Hello, boss. I've checked your mail — <Company> shortlisted you for their interview for <Job Role>."`
+- **Deliver a message to someone else:** Type `Rohit` (or `+919876543210`) in Box 1, type the message in Box 2, and click **`RELAY MSG`** (or speak: **`"Call Rohit and tell him please push the CAD repo tonight"`**)
+  - *P.A.I. says:* `"Hello Rohit. I'm PAI, Prosun's assistant. He asked me to deliver this message: ..."`
+
+#### 3. Talking & Hanging Up
+1. Wait for P.A.I. to finish its **Turn 1 English greeting**.
+2. Reply naturally in **any language** (for example, Hindi or Bengali) and **pause ~1 second** when you finish speaking.
+3. P.A.I. automatically detects your language, replies in that language, and when done click red **`HANGUP`** (or just say **"Bye / Talk later"**).
+
+---
+
+### Troubleshooting Quick Fixes
+
+| Problem | Easy Fix |
+| :--- | :--- |
+| **`SIP=UNSET` shows on screen** | That’s normal until you enter your free `sip.linphone.org` login inside **`SETUP`**. Meanwhile **`WS_API=READY`** already works with zero setup. |
+| **My iPhone browser didn't ask for Mic (`WS API`)** | iOS Safari blocks microphones on plain `http://`. Make sure you opened the **`https://`** QR/Remote Control link and accepted the certificate once. |
+| **It says `iPhone_HFP=UNPAIRED`** | Open Windows **Phone Link**, verify Bluetooth pairing succeeded, and check Windows Sound settings for *Hands-Free HF Audio*. |
+| **No sound when calling `+91...` without a SIM in Android** | A SIM-less Android cannot dial mobile networks. Leave Target as `Boss` (to ring your iPhone via `Option A`/`B`) or pair your iPhone with Phone Link (`Option C`). |
 
 ---
 
@@ -372,7 +415,7 @@ P.A.I. (`d.23.54.v`) supports **live, two-way multilingual voice calls** at **`$
 ```text
 PAI/
 ├── main.py                      # Core loop: Gemini Live API, audio I/O, Ollama failover & tool dispatch
-├── ui.py                        # PyQt6 HUD (d.23.54.v · Pi-Dell 2.2 · sys.knot.5.2/v), waveform & deck buttons
+├── ui.py                        # PyQt6 HUD (d.23.57.v · Pi-Dell 2.2 · sys.knot.5.2/v), waveform & deck buttons
 ├── setup.py                     # OS-aware dependency installer and environment verification
 ├── requirements.txt             # Python packages with platform-specific environment markers
 ├── actions/                     # 32 auto-discovered active action modules (+ 4 internal subsystem modules)
@@ -722,7 +765,7 @@ As detailed in the **Security Philosophy**, PAI enforces absolute data confident
 
 ---
 
-## Pi-Dell 2.2 (Apex Autonomy · Build `d.23.54.v` · Security `sys.knot.5.2/v` · 2027-01-02 17:42)
+## Pi-Dell 2.2 (Apex Autonomy · Build `d.23.57.v` · Security `sys.knot.5.2/v` · 2027-01-02 19:00)
 
 ### Complete Guide, Examples, Live Demo & Visual Preview
 
@@ -773,8 +816,8 @@ Everything runs **natively inside P.A.I.’s PyQt6 Holographic HUD** (`d.23.53.v
 7. **Autonomous Workflows While Away (`cognitive_engine/workflows/` + `actions/autonomous_workflows.py`):**
    - **Architecture:** `_run_autonomous_workflows()` monitors Win32 `GetLastInputInfo` + security/camera presence (`PresenceDetector`). Unattended queued tasks execute `Research -> Draft -> Review -> Schedule`, while outbound actions (`phone_call`, `social_manager`, `gmail_reply`) hold safely at `status="awaiting_approval"` for Creator biometric sign-off on return.
 
-#### Architecture Overview (`Pi-Dell 2.2` · Build `d.23.54.v` · Security `sys.knot.5.2/v`)
-- **Determinative Build `d.23.54.v` (`23` Major · `54` Minor):** Unifies Gemini Live Audio streaming, offline Ollama streaming (`llama3:latest` / `qwen2.5vl:3b`), dual-GPU Visual Intelligence (`ComfyUI SDXL` / `SAM 2.1` / `Stable Fast 3D`), Sovereign Mind Cognitive Engines (`C1–C4`), and `Pi-Dell 2.2` Operational Automation (`Phases 1–7` + Multi-Transport iPhone/Android Telephony) inside native PyQt6 holographic widgets.
+#### Architecture Overview (`Pi-Dell 2.2` · Build `d.23.57.v` · Security `sys.knot.5.2/v`)
+- **Determinative Build `d.23.57.v` (`23` Major · `57` Minor):** Unifies Gemini Live Audio streaming, offline Ollama streaming (`llama3:latest` / `qwen2.5vl:3b`), dual-GPU Visual Intelligence (`ComfyUI SDXL` / `SAM 2.1` / `Stable Fast 3D`), Sovereign Mind Cognitive Engines (`C1–C4`), and `Pi-Dell 2.2` Operational Automation (`Phases 1–7` + Multi-Transport iPhone/Android Telephony) inside native PyQt6 holographic widgets.
 - **Security Architecture `sys.knot.5.2/v`:** `SecurityVault` DPAPI + Fernet encrypted biometric templates, HMAC-SHA256 integrity manifest covering **`80` files (`status: ok`)**, Creator 3D Face + Passive Voice biometric tiers (`CREATOR_ONLY_TOOLS`), `core/confirm.py` interactive draft/execution approval gates, and `ZERO_COST_MODE` enforcement.
 
 ### Phase 1 — Latency Optimization Core & Telemetry
@@ -892,7 +935,7 @@ Everything runs **natively inside P.A.I.’s PyQt6 Holographic HUD** (`d.23.53.v
     - Added [`core/telephony/sip_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/sip_transport.py) (**`SipVoipTransport`**, `$0` forever): pure-Python RFC 3261 `REGISTER` / `INVITE` / `ACK` / `BYE` + RFC 2617 MD5 Digest auth (`UDP`/`TCP`/`TLS`) + RFC 5389 `STUN` NAT traversal + RFC 3550 `PCMU/8000` RTP audio so P.A.I. calls ring your **iPhone Linphone app natively via Apple CallKit + PushKit** over eSIM 5G/Wi-Fi anywhere.
     - Added [`core/telephony/ws_call_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/ws_call_transport.py) (**`WebSocketCallTransport`**, `$0` forever) + **`CallRelayHub`** and mounted per-call secret-gated routes (`/call/{call_id}`, `/api/calls/{active,answer,hangup}`, `/ws/call/{call_id}`) in [`dashboard/server.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/dashboard/server.py) + incoming-call tap card in [`dashboard/static/app.html`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/dashboard/static/app.html), plus optional free `ntfy.sh` / Telegram Bot ring notifications.
     - Added [`core/telephony/iphone_phonelink_bridge.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/iphone_phonelink_bridge.py) (**`IPhonePhoneLinkTransport`**): automates Windows 11 Microsoft Phone Link (`Microsoft.YourPhone`) UIA + paired `iPhone Hands-Free HF Audio` (`bthhfenum.sys`) to place real `+91...` carrier calls over your iPhone eSIM when paired near the PC, with strict honest preflight.
-    - Upgraded [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) (`v2.1.0`: smart `"auto"` transport selection, `configure_transport` with `[SECRET]` password masking, SIP URI + phone `save_contact`), upgraded `OPS.06 → CALLS` in [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) (`TRANSPORT` dropdown + native `SETUP` dialog + `d.23.54.v` status bar), updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.54.v"`, `APP_BUILD_TIME = "2027-01-02 17:42"`), added [`tests/test_telephony_multi_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_telephony_multi_transport.py), and added the step-by-step **Phone Calling User Manual** with [`image/ops_calls_manual.png`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/image/ops_calls_manual.png) in [README.md](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/README.md).
+    - Upgraded [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) (`v2.1.0`: smart `"auto"` transport selection, `configure_transport` with `[SECRET]` password masking, SIP URI + phone `save_contact`), upgraded `OPS.06 → CALLS` in [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) (`TRANSPORT` dropdown + native `SETUP` dialog + `d.23.54.v` status bar), updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.54.v"`, `APP_BUILD_TIME = "2027-01-02 17:42"`), added [`tests/test_telephony_multi_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_telephony_multi_transport.py), and rewrote the **Phone Calling User Manual** (`How to Make Phone Calls with P.A.I. (User Manual)`) in plain end-user language with a 10-second setup picker, screenshot button legend, Troubleshooting FAQ, and [`image/ops_calls_manual.png`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/image/ops_calls_manual.png) in [README.md](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/README.md).
 - **Problems / Bugs Encountered & How Fixed:**
   1. *Missing `ffmpeg` Breaking `pydub` Edge-TTS Decode on Windows:* `.venv` had `edge-tts` and `pydub` without `ffmpeg` (`ffmpeg=None`), causing MP3 decode to fail silently into English SAPI fallback. **Fix:** Used `miniaudio.decode(..., SampleFormat.SIGNED16, nchannels=1)` inside `audio_utils.py` for zero-`ffmpeg` native Hindi/Bengali/English PCM synthesis across all transports.
   2. *FastAPI `422 Unprocessable Entity` Under `from __future__ import annotations`:* Importing `Request` and `WebSocket` lazily inside `mount_call_routes()` with postponed annotations caused FastAPI to treat `req: Request` as a required query field (`422`). **Fix:** Moved `FastAPI`/`Request`/`WebSocket` imports to module globals in `ws_call_transport.py`, fixing `200 OK` answers and `401` secret rejection cleanly.
@@ -902,6 +945,55 @@ Everything runs **natively inside P.A.I.’s PyQt6 Holographic HUD** (`d.23.53.v
   - `Multi-Transport Telephony & v2.0 + Core Batch 1` (`test_telephony_multi_transport`, `test_telephony_v2`, `test_workflows_holo_v2`, `test_latency_v2`, `test_persistent_memory_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_auto_reply`, `test_intel_dashboard`, `test_name_guard`): **`59 passed, 8 warnings in 17.75s`** (exit `0`).
   - `Holo Cognitive + Visual + C1–C4 + Core Batch 2` (`test_holo_cognitive_widgets`, `test_cognitive_c1..c4`, `test_visual_phase1`, `test_leetcode_solver`, `test_whatsapp_fix`): **`36 passed, 2 warnings in 62.54s`** (exit `0`, prior to `dashboard/server.py` port fallback edit).
   - `SecurityVault`: **`80` signed files**, verified `status: ok`.
+
+### Minor Update #55 (`d.23.55.v`) — Synchronous HUD Confirmation Gate Fix (`2027-01-02 18:38`)
+- **What Changed & Why:**
+  - Fixed a live `TypeError: request_draft() got an unexpected keyword argument 'initial_text'` discovered during the first live phone-call trigger in [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py):
+    - Upgraded [`core/confirm.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/confirm.py) (`request()` and `request_draft()`) to cleanly support **both** the legacy async callback contract (used by [`core/auto_reply.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/auto_reply.py), `computer_settings.py`, `dev_mode.py`) **and** synchronous blocking HUD confirmation used by `phone_call.py`, [`cognitive_engine/social/engine.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/social/engine.py), [`cognitive_engine/workflows/engine.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/cognitive_engine/workflows/engine.py), and [`core/desktop_agent.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/desktop_agent.py) (`initial_text=`, `timeout=`, returning `{"approved": bool, "text": str}` or `bool`).
+    - Added explicit `channel="phone call"` and `incoming_text` context to [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) so `DraftConfirmBanner` displays the transport & scenario cleanly while keeping human-only confirmation mandatory.
+    - Updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.55.v"`, `APP_BUILD_TIME = "2027-01-02 18:38"`) and [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) footer, re-signed `SecurityVault`, and added unmocked `core.confirm` integration coverage in [`tests/test_telephony_multi_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_telephony_multi_transport.py).
+- **Problems / Bugs Encountered & How Fixed:**
+  1. *Mocked Confirmation Gates Masked Parameter Signature Mismatch:* Previous `test_telephony_v2`, `test_social_v2`, `test_workflows_holo_v2`, and `test_desktop_agent_v2` tests mocked `core.confirm.request_draft` / `core.confirm.request`, hiding the signature gap until live execution. **Fix:** Added an unmocked end-to-end test in `test_telephony_multi_transport.py` exercising real `confirm.bind` + `confirm.request_draft(initial_text=..., timeout=...)` + `confirm.request(..., timeout=...)` + `confirm.resolve`.
+  2. *Non-Hermetic Unit Test Coupled to Live Saved `sip_default_target`:* Once `sip:prosenjitai@sip.linphone.org` → `sip:probanjee@sip.linphone.org` became `SIP=READY` in `api_keys.json`, `test_iphone_phonelink_honest_preflight_and_routing` picked `sip_voip` instead of `api_ws`. **Fix:** Patched `preflight_sip_check` and `load_telephony_config` hermetically inside the test to verify both branches cleanly regardless of host config.
+- **Verification (`d.23.55.v` · Minor #55 Gate):**
+  - `Multi-Transport Telephony & All Confirm-Gated + Core Suites` (`test_telephony_multi_transport`, `test_telephony_v2`, `test_workflows_holo_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_latency_v2`, `test_persistent_memory_v2`, `test_auto_reply`, `test_intel_dashboard`, `test_name_guard`): **`60 passed, 8 warnings in 15.17s`** (exit `0`).
+  - Live `sip.linphone.org` `REGISTER` probe (`prosenjitai` → `sip:probanjee@sip.linphone.org`): **`SIP REGISTER OK`** on both `UDP 5060` & `TLS 5061`; `preflight_sip_check()` **`ready: True`**.
+  - `SecurityVault`: **`80` signed files**, verified `status: ok`.
+
+### Minor Update #56 (`d.23.56.v`) — Non-Blocking Phone Confirmation & Persistent English Default Language (`2027-01-02 18:50`)
+- **What Changed & Why:**
+  - Made outbound phone-call confirmation non-blocking in [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) by passing `run_draft=_execute_confirmed_call` and `on_cancel=_on_cancel_call` into `confirm_gate.request_draft(...)`, so `phone_call` returns `[CONFIRMATION_PENDING]` immediately while preserving `dict` return handling for callers/tests.
+  - Set **English** persistently as P.A.I.'s default language across all online, offline, briefing, alert, and session-summary paths:
+    - Added `DEFAULT_LANGUAGE = "English"`, `get_default_language()`, and `save_default_language()` in [`memory/config_manager.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/memory/config_manager.py) and persisted `default_language = "English"` in `config/api_keys.json`.
+    - Updated `[LANGUAGE]` in [`core/prompt.txt`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/prompt.txt) with `"Default language is English."` so sessions, greetings, briefings, alerts, summaries, and short/noisy audio start and stay in English unless the user intentionally speaks full clear sentences in another language (or on calls after the English opening).
+    - Updated [`main.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/main.py) (`_build_offline_system_prompt()`, `_run_briefing()`, `_save_session_summary()`, `_run_background_monitor()`) to use `get_default_language()`.
+    - Reset `identity.language` to `"English"`, updated `language_preference_priority`, and converted Spanish `sessions` / `session_archive` summaries in [`memory/long_term.json`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/memory/long_term.json) to English.
+    - Updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.56.v"`, `APP_BUILD_TIME = "2027-01-02 18:50"`), [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) footer, and [`tests/test_latency_v2.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_latency_v2.py) (`test_english_default_language_policy`).
+- **Problems / Bugs Encountered & How Fixed:**
+  1. *Gemini Live Disconnect on 90s Synchronous Call Confirmation:* Blocking inside `_execute_tool()` triggered `Voluntary reconnect requested.` during live calls. **Fix:** Switched `phone_call` to `confirm_gate.request_draft(..., run_draft=_execute_confirmed_call)` so the Live loop returns `[CONFIRMATION_PENDING]` without stalling while the call runs on HUD `CONFIRM`.
+  2. *Persistent Startup Spanish Drift:* `memory/long_term.json` held `identity.language = "Spanish"` alongside Spanish session summaries, causing briefings, alerts, and summaries to revert to Spanish on boot. **Fix:** Reset `long_term.json` entries to English and anchored `config_manager.get_default_language()` across `main.py` and `core/prompt.txt`.
+  3. *Multi-Suite Qt Process Tear-Down Clash:* Running `test_holo_cognitive_widgets.py` in the same process after three other PyQt6 HUD suites hit an offscreen `paintEvent` access violation (`core/reactor_orb.py:1665`); running cognitive/widget tests in their own clean process isolates Qt GUI state cleanly.
+- **Verification (`d.23.56.v` · Minor #56 Gate):**
+  - `Core / Telephony / Pi-Dell Suites` (`test_telephony_multi_transport`, `test_telephony_v2`, `test_workflows_holo_v2`, `test_desktop_agent_v2`, `test_social_v2`, `test_sales_v2`, `test_latency_v2`, `test_persistent_memory_v2`, `test_auto_reply`, `test_intel_dashboard`, `test_name_guard`): **`61 passed`**.
+  - `Cognitive & Native Holo Widget Suites` (`test_holo_cognitive_widgets`, `test_cognitive_c1`–`test_cognitive_c4`): **`21 passed`**.
+  - `SecurityVault`: **`80` signed files**, verified `status: ok`.
+
+### Minor Update #57 (`d.23.57.v`) — SIP URI Validation, RFC 3261 ACK & iPhone HFP Diagnostics (`2027-01-02 19:00`)
+- **What Changed & Why:**
+  - Repaired the corrupted saved `sip_default_target` (`sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org` → `sip:probanjee@sip.linphone.org`) that caused live `SIP/2.0 400 Bad Request` rejections on `INVITE`.
+  - Hardened [`core/telephony/sip_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/sip_transport.py):
+    - Enforced strict single-`@`, RFC-safe URI validation in `normalize_sip_uri()` and explicit invalid-URI reporting in `preflight_sip_check()`.
+    - Fixed RFC 3261 §17.1.1.3 hop-by-hop `ACK` in `SipVoipTransport.wait_for_answer()` (`401`/`407`/`4xx`) to preserve the challenged `INVITE` `Via` `branch` and server `To` header tag, plus clearer actionable messages on `404`/`480`/`503` (reminding the user to verify the Linphone app on iPhone is signed into `sip_default_target`).
+  - Hardened [`actions/phone_call.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/actions/phone_call.py) (`configure_transport` validates `sip_default_target` via `normalize_sip_uri` before saving) and [`core/holo_ops_widget.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/holo_ops_widget.py) (`setClearButtonEnabled(True)` on `iPhone Target SIP URI`, `d.23.57.v` status bar).
+  - Updated [`core/telephony/iphone_phonelink_bridge.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/iphone_phonelink_bridge.py) so `preflight_iphone_phonelink_check()` clearly reports when `Phone Link` (`PhoneExperienceHost.exe`) is open on Windows while iPhone Bluetooth Hands-Free (`HFP`) pairing is not completed yet.
+  - Updated [`core/telephony/call_session.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/core/telephony/call_session.py) so `MultilingualCallEngine.run_call()` emits dial status immediately (including `WebSocketCallTransport` tap URLs while ringing) instead of waiting until answer/timeout.
+  - Added malformed-SIP-URI rejection + isolated `_CALL_LOG_PATH` test coverage in [`tests/test_telephony_multi_transport.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/tests/test_telephony_multi_transport.py) and cleaned synthetic test records from `memory/call_logs.json`.
+  - Updated [`ui.py`](file:///c:/Users/prosu/OneDrive/Desktop/projects/project%20perso/P.A.I%20-test%20v/PAI/ui.py) (`APP_VERSION = "d.23.57.v"`, `APP_BUILD_TIME = "2027-01-02 19:00"`).
+- **Problems / Bugs Encountered & How Fixed:**
+  1. *SIP `400 Bad Request` on `INVITE`:* Pasting `probanjee@sip.linphone.org` into an un-cleared URI field created `sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org`, which passed `REGISTER` (uses `sip_username`) but failed `INVITE` at `sip.linphone.org`. Live non-ringing `OPTIONS` probe confirmed `SIP REGISTER OK` and round-trip SIP routing over `UDP 5060` when using clean URIs, while revealing `probanjee@sip.linphone.org` returned `503 Service Unavailable` until signed in on the iPhone Linphone app. **Fix:** Reset saved URI, enforced strict URI validation on normalize/save/preflight, added clear-button in UI setup, and surfaced clear `503` sign-in guidance.
+  2. *iPhone Phone Link HFP Endpoint Not Active:* `PhoneExperienceHost.exe` was running on Windows, but Windows Bluetooth enumerated only headphones (`PartyPal 50`, `Nirvana Ion ANC`, `OnePlus Nord Buds 2r`, `Rockerz 112`, `Airdopes Prime 701 ANC`) and zero iPhone HFP audio device. **Fix:** Kept honest `UNPAIRED` preflight and clarified exact iPhone Bluetooth QR + Notifications/Calls permission steps (or zero-Bluetooth `api_ws` / `sip_voip` alternatives).
+- **Verification (`d.23.57.v` · Minor #57 Gate):**
+  - Pending final post-edit verification run (`pytest` + `SecurityVault` + live daemon launch).
 
 ---
 

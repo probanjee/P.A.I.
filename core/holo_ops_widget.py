@@ -237,7 +237,7 @@ class HoloOpsWidget(HoloFloatWidget):
         self._stack.addWidget(self._build_autopilot_tab())
         lay.addWidget(self._stack, 1)
 
-        self._status_lbl = QLabel("OPS.06 READY | d.23.54.v | Pi-Dell 2.2 | sys.knot.5.2/v")
+        self._status_lbl = QLabel("OPS.06 READY | d.23.57.v | Pi-Dell 2.2 | sys.knot.5.2/v")
         self._status_lbl.setFont(QFont("Courier New", 8))
         lay.addWidget(self._status_lbl)
 
@@ -658,6 +658,7 @@ class HoloOpsWidget(HoloFloatWidget):
         ed_pwd = QLineEdit(str(cfg.get("sip_password") or ""))
         ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
         ed_tgt = QLineEdit(str(cfg.get("sip_default_target") or ""))
+        ed_tgt.setClearButtonEnabled(True)
         ed_tgt.setPlaceholderText("sip:your_iphone@sip.linphone.org")
         ed_ntfy = QLineEdit(str(cfg.get("ntfy_topic") or ""))
         ed_ntfy.setPlaceholderText("Optional free ntfy.sh topic for iPhone push ring")

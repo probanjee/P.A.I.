@@ -109,6 +109,14 @@ class TestPhase1LatencyCore(unittest.TestCase):
         self.assertIn("side_call_ms", snap)
         self.assertGreater(snap["side_call_ms"]["reduction_pct"], 75.0)
 
+    def test_english_default_language_policy(self):
+        from memory import config_manager as cm
+        with patch.object(cm, "load_api_keys", return_value={}):
+            self.assertEqual(cm.get_default_language(), "English")
+        prompt_txt = (_PAI_DIR / "core" / "prompt.txt").read_text(encoding="utf-8")
+        self.assertIn("Default language is English.", prompt_txt)
+        self.assertIn("cannot tolerate such behavior", prompt_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,41 @@
+[
+  {
+    "id": "call_3aece927ce",
+    "contact_name": "Boss",
+    "phone_number": "sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org",
+    "scenario": "boss_checkin",
+    "transport": "api_ws",
+    "status": "no_answer",
+    "initial_language": "English",
+    "detected_language": "English",
+    "transcript": [],
+    "summary": "Timed out waiting for iPhone/Companion WebSocket call answer.",
+    "created_at": "2027-01-02T13:20:01+00:00"
+  },
+  {
+    "id": "call_d34abf89ab",
+    "contact_name": "Boss",
+    "phone_number": "sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org",
+    "scenario": "boss_checkin",
+    "transport": "sip_voip",
+    "status": "no_answer",
+    "initial_language": "English",
+    "detected_language": "English",
+    "transcript": [],
+    "summary": "SIP call rejected (SIP/2.0 400 Bad Request)",
+    "created_at": "2027-01-02T13:19:44+00:00"
+  },
+  {
+    "id": "call_9496b77612",
+    "contact_name": "8653184011",
+    "phone_number": "sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org",
+    "scenario": "boss_checkin",
+    "transport": "sip_voip",
+    "status": "no_answer",
+    "initial_language": "English",
+    "detected_language": "English",
+    "transcript": [],
+    "summary": "SIP call rejected (SIP/2.0 400 Bad Request)",
+    "created_at": "2027-01-02T13:13:50+00:00"
+  }
+]

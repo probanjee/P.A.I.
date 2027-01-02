@@ -103,11 +103,11 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION    = "d.23.54.v"
+APP_VERSION    = "d.23.57.v"
 APP_PROTOCOL   = "sys.knot.5.2/v"
 APP_CODENAME   = "Pi-Dell"
 APP_UPDATE     = "Pi-Dell 2.2"
-APP_BUILD_TIME = "2027-01-02 17:42"
+APP_BUILD_TIME = "2027-01-02 19:00"
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
 _MIN_W,     _MIN_H     = 820, 580

@@ -85,10 +85,16 @@ def preflight_iphone_phonelink_check(config_path=None) -> dict[str, Any]:
         missing.append("Microsoft Phone Link (Microsoft.YourPhone) not installed")
         setup_steps.append("Install/enable Phone Link from Microsoft Store on Windows 11.")
     if not (hfp["inputs"] and hfp["outputs"]):
-        missing.append("iPhone Hands-Free Bluetooth (HFP) audio endpoint not active")
+        if running:
+            missing.append(
+                "Phone Link is open, but iPhone Bluetooth Hands-Free (HFP) audio endpoint is not paired/connected on Windows yet"
+            )
+        else:
+            missing.append("iPhone Hands-Free Bluetooth (HFP) audio endpoint not active")
         setup_steps.append(
-            "Open Phone Link -> Choose iPhone -> scan QR code via Bluetooth, unlock iPhone, "
-            "and verify 'Paired iPhone Hands-Free HF Audio' appears in Windows Sound devices."
+            "In Windows Phone Link -> iPhone, complete Bluetooth pairing (scan QR code with iPhone Camera, "
+            "accept code on both devices, and enable Show Notifications + Calls under iPhone Bluetooth settings for this PC), "
+            "or use Free SIP VoIP / WebSocket API without Bluetooth."
         )
 
     return {

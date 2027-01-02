@@ -27,18 +27,26 @@ from core.telephony.audio_utils import (
 )
 
 _STUN_MAGIC_COOKIE = 0x2112A442
+_SIP_URI_BODY_RE = re.compile(
+    r"^[A-Za-z0-9._+\-=]+@(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d{1,5})?$"
+)
 
 
 def normalize_sip_uri(raw: str, default_domain: str = "sip.linphone.org") -> str:
     txt = (raw or "").strip()
-    if not txt:
+    if not txt or any(ch.isspace() for ch in txt):
         return ""
-    if txt.lower().startswith("sip:"):
-        body = txt[4:]
-        return f"sip:{body}" if "@" in body else (f"sip:{body}@{default_domain}" if default_domain else "")
-    if "@" in txt and not txt.startswith("+"):
-        return f"sip:{txt}"
-    return ""
+    has_prefix = txt.lower().startswith("sip:")
+    body = txt[4:] if has_prefix else txt
+    if not body or "sip:" in body.lower():
+        return ""
+    if "@" not in body:
+        if not has_prefix or not default_domain:
+            return ""
+        body = f"{body}@{default_domain}"
+    if body.count("@") != 1 or not _SIP_URI_BODY_RE.fullmatch(body):
+        return ""
+    return f"sip:{body}"
 
 
 def _local_route_ip(target_host: str = "8.8.8.8") -> str:
@@ -185,7 +193,8 @@ def preflight_sip_check(config_path=None) -> dict[str, Any]:
     srv = str(cfg.get("sip_server") or "").strip()
     user = str(cfg.get("sip_username") or "").strip()
     pwd = str(cfg.get("sip_password") or "").strip()
-    tgt = normalize_sip_uri(str(cfg.get("sip_default_target") or ""), str(cfg.get("sip_domain") or srv))
+    raw_tgt = str(cfg.get("sip_default_target") or "").strip()
+    tgt = normalize_sip_uri(raw_tgt, str(cfg.get("sip_domain") or srv))
     port = int(cfg.get("sip_port") or 5060)
     proto = str(cfg.get("sip_transport") or "udp").lower()
 
@@ -199,7 +208,10 @@ def preflight_sip_check(config_path=None) -> dict[str, Any]:
             "Install free Linphone on iPhone, create 2 free accounts on sip.linphone.org (1 for iPhone, 1 for PAI), "
             "and click [SETUP / SIP] in OPS.06 CALLS."
         )
-    if not tgt:
+    if raw_tgt and not tgt:
+        missing.append(f"iPhone destination SIP URI invalid ({raw_tgt!r} — expected sip:username@sip.linphone.org)")
+        setup_steps.append("Open [SETUP] in OPS.06 CALLS and replace iPhone Target SIP URI with a clean sip:username@sip.linphone.org address.")
+    elif not tgt:
         missing.append("iPhone destination SIP URI (sip_default_target e.g. sip:boss@sip.linphone.org) not set")
         setup_steps.append("Save your iPhone Linphone SIP address as sip_default_target.")
 
@@ -315,8 +327,9 @@ class SipVoipTransport(CallTransport):
         body: str = "",
         auth_header: tuple[str, str] | None = None,
         extra_routes: list[str] | None = None,
+        branch_override: str | None = None,
     ) -> str:
-        branch = f"z9hG4bK-{uuid.uuid4().hex[:14]}"
+        branch = branch_override or f"z9hG4bK-{uuid.uuid4().hex[:14]}"
         self._branch = branch
         proto = self._proto_label()
         user = str(self._cfg.get("sip_username") or "pai").strip()
@@ -526,6 +539,7 @@ class SipVoipTransport(CallTransport):
         user = str(self._cfg.get("sip_username") or "").strip()
         pwd = str(self._cfg.get("sip_password") or "").strip()
         authed = False
+        inv_branch = self._branch
         while time.monotonic() < deadline and self._active:
             try:
                 msg = self._msg_q.get(timeout=0.35)
@@ -537,9 +551,18 @@ class SipVoipTransport(CallTransport):
                 continue
             if st in (401, 407) and not authed:
                 authed = True
-                # ACK challenge response per RFC 3261
+                # ACK challenge response per RFC 3261 section 17.1.1.3 (same branch + server To tag)
                 cseq_ack = max(1, self._cseq - 1)
-                self._send_sip(self._format_req(method="ACK", req_uri=self._target_uri, cseq=cseq_ack, to_hdr=self._to_hdr))
+                ack_to = (hdrs.get("to") or [self._to_hdr])[0]
+                self._send_sip(
+                    self._format_req(
+                        method="ACK",
+                        req_uri=self._target_uri,
+                        cseq=cseq_ack,
+                        to_hdr=ack_to,
+                        branch_override=inv_branch,
+                    )
+                )
                 h_key = "www-authenticate" if st == 401 else "proxy-authenticate"
                 o_key = "Authorization" if st == 401 else "Proxy-Authorization"
                 chal = _parse_digest_challenge((hdrs.get(h_key) or [""])[0])
@@ -556,6 +579,7 @@ class SipVoipTransport(CallTransport):
                         auth_header=(o_key, auth_v),
                     )
                 )
+                inv_branch = self._branch
                 continue
             if 200 <= st < 300:
                 to_vals = hdrs.get("to") or []
@@ -585,11 +609,25 @@ class SipVoipTransport(CallTransport):
                 return True, f"Answered on {self._target_uri}"
             if st >= 400:
                 cseq_ack = max(1, self._cseq - 1)
+                ack_to = (hdrs.get("to") or [self._to_hdr])[0]
                 try:
-                    self._send_sip(self._format_req(method="ACK", req_uri=self._target_uri, cseq=cseq_ack, to_hdr=self._to_hdr))
+                    self._send_sip(
+                        self._format_req(
+                            method="ACK",
+                            req_uri=self._target_uri,
+                            cseq=cseq_ack,
+                            to_hdr=ack_to,
+                            branch_override=inv_branch,
+                        )
+                    )
                 except Exception:
                     pass
-                return False, f"SIP call rejected ({msg.get('start_line', st)})"
+                reason = str(msg.get("start_line") or st)
+                if st in (404, 480, 503):
+                    return False, (
+                        f"SIP call rejected ({reason}) — verify Linphone app on iPhone is signed into {self._target_uri}."
+                    )
+                return False, f"SIP call rejected ({reason})"
         return False, "Timed out waiting for SIP/Linphone answer."
 
     def speak(self, text: str, language: str = "English") -> None:

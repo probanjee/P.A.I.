@@ -11,7 +11,8 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+import uuid
 
 TIMEOUT_SECONDS = 90.0
 DRAFT_TIMEOUT_SECONDS = 180.0
@@ -58,9 +59,84 @@ def _log(msg: str) -> None:
             pass
 
 
-def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
-    """Park an irreversible action behind the on-screen CONFIRM / CANCEL gate."""
+def request(
+    key: str,
+    title: str,
+    detail: Optional[str] = None,
+    run: Optional[Callable[[], str]] = None,
+    *,
+    timeout: Optional[float] = None,
+) -> Any:
+    """Park an action behind the HUD CONFIRM / CANCEL gate.
+
+    Supports both async callback style ``request(key, title, detail, run) -> str``
+    and synchronous boolean style ``request(title, detail, timeout=...) -> bool``.
+    """
     global _pending
+
+    if run is None:
+        eff_title = str(key if detail is None else title)
+        eff_detail = str(title if detail is None else detail)
+        eff_key = f"sync_{uuid.uuid4().hex[:8]}" if detail is None else str(key)
+        eff_to = float(TIMEOUT_SECONDS if timeout is None else timeout)
+        if _show_cb is None:
+            return False
+        done_ev = threading.Event()
+        accepted_box = {"ok": False}
+
+        def _sync_ok() -> str:
+            accepted_box["ok"] = True
+            done_ev.set()
+            return "Confirmed."
+
+        def _sync_cancel(_reason: str) -> None:
+            accepted_box["ok"] = False
+            done_ev.set()
+
+        new_pending = _Pending(
+            key=eff_key,
+            title=eff_title,
+            detail=eff_detail,
+            run=_sync_ok,
+            at=time.monotonic(),
+            timeout_s=eff_to,
+            on_cancel=_sync_cancel,
+        )
+
+        def _expire_sync() -> None:
+            global _pending
+            with _lock:
+                if _pending is not new_pending:
+                    return
+                _pending = None
+            if _hide_cb:
+                try:
+                    _hide_cb()
+                except Exception:
+                    pass
+            _sync_cancel("expired")
+
+        tmr = threading.Timer(max(0.01, eff_to), _expire_sync)
+        tmr.daemon = True
+        new_pending.timer = tmr
+
+        with _lock:
+            if _pending and _pending.timer:
+                _pending.timer.cancel()
+            _pending = new_pending
+
+        try:
+            _show_cb(eff_title, eff_detail)
+        except Exception:
+            with _lock:
+                if _pending is new_pending:
+                    _pending = None
+            return False
+
+        tmr.start()
+        _log(f"SYS: Awaiting confirmation — {eff_title}")
+        done_ev.wait(timeout=eff_to + 1.5)
+        return bool(accepted_box["ok"])
 
     if _show_cb is None:
         return (
@@ -68,18 +144,21 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
             f"not available, so I have not done it."
         )
 
+    eff_detail = str(detail or "")
     with _lock:
+        if _pending and _pending.timer:
+            _pending.timer.cancel()
         _pending = _Pending(
             key=key,
             title=title,
-            detail=detail,
+            detail=eff_detail,
             run=run,
             at=time.monotonic(),
             timeout_s=TIMEOUT_SECONDS,
         )
 
     try:
-        _show_cb(title, detail)
+        _show_cb(title, eff_detail)
     except Exception as e:
         with _lock:
             _pending = None
@@ -94,20 +173,72 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
 
 
 def request_draft(
-    key: str,
-    title: str,
-    channel: str,
-    recipient: str,
-    incoming_text: str,
-    draft_text: str,
-    run_draft: Callable[[str], str],
+    key: Optional[str] = None,
+    title: str = "",
+    channel: str = "outbound",
+    recipient: str = "",
+    incoming_text: str = "",
+    draft_text: str = "",
+    run_draft: Optional[Callable[[str], str]] = None,
     on_cancel: Optional[Callable[[str], None]] = None,
     timeout_s: Optional[float] = None,
-) -> str:
-    """Park an outbound message draft behind the HUD CONFIRM SEND / EDIT / CANCEL gate."""
+    *,
+    initial_text: Optional[str] = None,
+    timeout: Optional[float] = None,
+) -> Any:
+    """Park an outbound draft behind the HUD CONFIRM SEND / EDIT / CANCEL gate.
+
+    Supports both async callback style (``run_draft`` provided -> returns ``str``)
+    and synchronous approval style (``run_draft=None`` -> blocks and returns
+    ``{"approved": bool, "text": str, "reason": str}``).
+    """
     global _pending
 
-    eff_timeout = DRAFT_TIMEOUT_SECONDS if timeout_s is None else float(timeout_s)
+    eff_draft = draft_text if draft_text else str(initial_text or "")
+    eff_key = key or f"draft_{uuid.uuid4().hex[:10]}"
+    eff_channel = (channel or "outbound").strip() or "outbound"
+    eff_title = (title or f"CONFIRM {eff_channel.upper()}").strip()
+    eff_to = (
+        float(timeout_s)
+        if timeout_s is not None
+        else (float(timeout) if timeout is not None else DRAFT_TIMEOUT_SECONDS)
+    )
+
+    if run_draft is None:
+        if _show_draft_cb is None and _show_cb is None:
+            return {"approved": False, "text": "", "reason": "no_ui"}
+
+        done_ev = threading.Event()
+        outcome: dict[str, Any] = {"approved": False, "text": "", "reason": "cancelled"}
+
+        def _sync_run(final_txt: str) -> str:
+            outcome["approved"] = True
+            outcome["text"] = (final_txt if final_txt else eff_draft).strip()
+            outcome["reason"] = "approved"
+            done_ev.set()
+            return f"Approved: {eff_title}"
+
+        def _sync_cancel(reason: str) -> None:
+            outcome["approved"] = False
+            outcome["text"] = ""
+            outcome["reason"] = str(reason or "cancelled")
+            done_ev.set()
+
+        res_msg = request_draft(
+            key=eff_key,
+            title=eff_title,
+            channel=eff_channel,
+            recipient=recipient,
+            incoming_text=incoming_text,
+            draft_text=eff_draft,
+            run_draft=_sync_run,
+            on_cancel=_sync_cancel,
+            timeout_s=eff_to,
+        )
+        if str(res_msg).startswith(("I cannot", "Could not")):
+            return {"approved": False, "text": "", "reason": "ui_error"}
+        done_ev.wait(timeout=eff_to + 1.5)
+        return dict(outcome)
 
     if _show_draft_cb is None and _show_cb is None:
         if on_cancel:
@@ -116,26 +247,27 @@ def request_draft(
             except Exception:
                 pass
         return (
-            f"I cannot send the {channel} reply to {recipient} because the HUD "
+            f"I cannot send the {eff_channel} reply to {recipient} because the HUD "
             f"confirmation interface is unavailable. Nothing was sent."
         )
 
     payload = {
-        "key": key,
-        "title": title,
-        "channel": channel,
+        "key": eff_key,
+        "title": eff_title,
+        "channel": eff_channel,
         "recipient": recipient,
         "incoming": incoming_text,
-        "draft": draft_text,
-        "timeout_s": eff_timeout,
+        "draft": eff_draft,
+        "reason": eff_title,
+        "timeout_s": eff_to,
     }
     new_pending = _Pending(
-        key=key,
-        title=title,
-        detail=f"[{channel.upper()}] To: {recipient}\nIncoming: {incoming_text[:180]}\n\nDraft: {draft_text}",
-        run=lambda: run_draft(draft_text),
+        key=eff_key,
+        title=eff_title,
+        detail=f"[{eff_channel.upper()}] To: {recipient}\nIncoming: {incoming_text[:180]}\n\nDraft: {eff_draft}",
+        run=lambda: run_draft(eff_draft),
         at=time.monotonic(),
-        timeout_s=eff_timeout,
+        timeout_s=eff_to,
         is_draft=True,
         run_draft=run_draft,
         on_cancel=on_cancel,
@@ -159,7 +291,7 @@ def request_draft(
             except Exception:
                 pass
 
-    tmr = threading.Timer(max(0.01, eff_timeout), _auto_expire)
+    tmr = threading.Timer(max(0.01, eff_to), _auto_expire)
     tmr.daemon = True
     new_pending.timer = tmr
 
@@ -172,7 +304,7 @@ def request_draft(
         if _show_draft_cb is not None:
             _show_draft_cb(payload)
         elif _show_cb is not None:
-            _show_cb(title, payload["incoming"][:140] + "\n\nDraft:\n" + draft_text)
+            _show_cb(eff_title, (incoming_text[:140] + "\n\nDraft:\n" + eff_draft).strip())
     except Exception as e:
         with _lock:
             if _pending is new_pending:
@@ -185,9 +317,9 @@ def request_draft(
         return f"Could not display draft confirmation: {e}. Nothing was sent."
 
     tmr.start()
-    _log(f"SYS: Reply draft ready for approval — {channel} → {recipient}")
+    _log(f"SYS: Reply draft ready for approval — {eff_channel} → {recipient}")
     return (
-        f"[CONFIRMATION_PENDING] I drafted a {channel} reply to {recipient} on screen "
+        f"[CONFIRMATION_PENDING] I drafted a {eff_channel} reply to {recipient} on screen "
         f"for your approval. Review, edit, or confirm on the HUD before it sends."
     )
 

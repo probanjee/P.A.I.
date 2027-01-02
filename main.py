@@ -102,7 +102,7 @@ from actions.background_monitor import (
 )
 from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
-    get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
+    get_brief_enabled, get_default_language, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
 )
@@ -2247,6 +2247,7 @@ class PaiLive:
         from datetime import datetime
         now = datetime.now().strftime("%A, %B %d, %Y — %I:%M %p")
         name = getattr(self, "_asst_name", "PAI")
+        default_lang = get_default_language()
         cog_ctx = self._cognition.build_prompt_context(security_mode=self._security.mode)
         return (
             f"You are {name}, an intelligent, emotionally expressive desktop AI assistant "
@@ -2255,7 +2256,7 @@ class PaiLive:
             f"{self._security.prompt_context()}"
             f"{autonomous_mind.prompt_context(security_mode=self._security.mode)}"
             f"{cog_ctx}"
-            "Keep replies natural, warm, concise (1-3 spoken sentences), and match the user's language."
+            f"Default language is {default_lang}. Always start in {default_lang}; switch temporarily only if the user intentionally speaks full sentences in another language. Keep replies natural, warm, concise (1-3 spoken sentences)."
         )
 
     def speak(self, text: str):
@@ -3394,7 +3395,7 @@ class PaiLive:
             e = identity.get(k, {})
             return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
 
-        lang = _val("language")
+        lang = get_default_language() or _val("language") or "English"
         name = _val("name")
         time_str = datetime.now().strftime("%H:%M")
 
@@ -3410,8 +3411,8 @@ class PaiLive:
         # The briefing fires before the user has said anything, so the
         # remembered language is the only signal there is. It is a starting
         # point, not a setting: the moment they reply, their language wins.
-        lang_clause = (f" Speak this greeting in {lang}, then follow the "
-                       f"user's own language from their first reply onward."
+        lang_clause = (f" Speak this greeting in {lang} (your default language), "
+                       f"and stay in {lang} unless the user intentionally speaks full sentences in another language."
                        if lang else "")
         name_clause = f" Address the user as {name}." if name else ""
 
@@ -3446,8 +3447,8 @@ class PaiLive:
         # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
         async def _deliver_news():
             try:
-                lang_str = (f" Speak in {lang} unless the user has since "
-                            f"spoken another language, in which case use theirs."
+                lang_str = (f" Speak in {lang} unless the user has intentionally "
+                            f"spoken full sentences in another language."
                             if lang else "")
 
                 # Wait for news fetch (already running) and Phase 1 turn-complete
@@ -3540,10 +3541,7 @@ class PaiLive:
         if len(log) < 2:
             return
 
-        memory = load_memory()
-        lang_entry = memory.get("identity", {}).get("language", {})
-        lang = (lang_entry.get("value", "") if isinstance(lang_entry, dict) else str(lang_entry)).strip()
-        lang = lang or "English"
+        lang = get_default_language() or "English"
 
         convo = "\n".join(log[-40:])   # cap at last 40 turns to stay within token budget
         prompt = (
@@ -3622,9 +3620,7 @@ class PaiLive:
                 if not speaking and not recent_speech:
                     try:
                         alerts = await asyncio.to_thread(monitor_check_all)
-                        memory = load_memory()
-                        lang_e = memory.get("identity", {}).get("language", {})
-                        lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+                        lang   = get_default_language() or "English"
                         for alert in alerts:
                             msg = (
                                 f"{alert}\n\n"

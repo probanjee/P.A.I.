@@ -150,6 +150,22 @@ def save_hud_style(style: str) -> None:
     _save_flag("hud_style", s if s in HUD_STYLES else "face")
 
 
+DEFAULT_LANGUAGE = "English"
+
+
+def get_default_language() -> str:
+    """Primary startup/reply language for P.A.I. (defaults to English)."""
+    v = str(load_api_keys().get("default_language", DEFAULT_LANGUAGE) or "").strip()
+    return v or DEFAULT_LANGUAGE
+
+
+def save_default_language(language: str) -> None:
+    """Persist P.A.I.'s default language to config (collapses blank to English)."""
+    ensure_config_dir()
+    lang = str(language or "").strip() or DEFAULT_LANGUAGE
+    _patch_config(default_language=lang)
+
+
 # ── Live-session tuning ──────────────────────────────────────────────────────
 # Everything here is optional and has a working default, so an untouched
 # config behaves exactly like a configured one. Each value is also a way out:

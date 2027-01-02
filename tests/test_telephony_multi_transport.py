@@ -106,6 +106,21 @@ class TestTelephonyMultiTransport(unittest.TestCase):
             chk = preflight_sip_check(cfg_file)
             self.assertTrue(chk["ready"])
 
+            # Reject corrupted double-pasted SIP URIs before saving or dialing
+            self.assertEqual(
+                normalize_sip_uri("sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org"),
+                "",
+            )
+            bad_msg = phone_call(
+                {
+                    "action": "configure_transport",
+                    "sip_default_target": "sip:probanjee@sip.lprobanjee@sip.linphone.orginphone.org",
+                },
+                security_manager=sm,
+            )
+            self.assertIn("Invalid iPhone Target SIP URI", bad_msg)
+            self.assertEqual(load_telephony_config(cfg_file)["sip_default_target"], "sip:boss@sip.linphone.org")
+
     def test_sip_rtp_real_loopback_bidirectional_call(self):
         # Spin up a real UDP RFC 3261 + RTP peer on 127.0.0.1
         sip_srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -354,21 +369,31 @@ class TestTelephonyMultiTransport(unittest.TestCase):
             chk2 = preflight_iphone_phonelink_check()
             self.assertTrue(chk2["ready"])
 
-        # Routing: SIP URI works seamlessly & unknown PSTN without cellular link fails honestly
+        # Routing: hermetic auto-select checks (SIP ready -> sip_voip, SIP unset -> api_ws, unbacked PSTN -> honest fail)
         self.assertEqual(normalize_sip_uri("boss@sip.linphone.org"), "sip:boss@sip.linphone.org")
-        with patch("actions.phone_call.preflight_iphone_phonelink_check", return_value={"ready": False, "missing": ["unpaired"]}), \
+        with patch("actions.phone_call.load_telephony_config", return_value={"default_transport": "auto", "sip_default_target": ""}), \
+             patch("actions.phone_call.preflight_iphone_phonelink_check", return_value={"ready": False, "missing": ["unpaired"]}), \
              patch("actions.phone_call.preflight_hardware_check", return_value={"ready": False, "missing": ["no sim"]}):
-            tr_ws, tgt_ws, err_ws = _select_transport(
-                "auto", scenario="boss_checkin", phone_num="", sip_uri="", target_raw="boss"
-            )
-            self.assertIsNotNone(tr_ws)
-            self.assertEqual(tr_ws.name, "api_ws")
+            with patch("actions.phone_call.preflight_sip_check", return_value={"ready": True, "sip_default_target": "sip:boss@sip.linphone.org"}):
+                tr_sip, tgt_sip, _ = _select_transport(
+                    "auto", scenario="boss_checkin", phone_num="", sip_uri="", target_raw="boss"
+                )
+                self.assertIsNotNone(tr_sip)
+                self.assertEqual(tr_sip.name, "sip_voip")
+                self.assertEqual(tgt_sip, "sip:boss@sip.linphone.org")
 
-            tr_pstn, _, err_pstn = _select_transport(
-                "auto", scenario="third_party_relay", phone_num="+919876543210", sip_uri="", target_raw="+919876543210"
-            )
-            self.assertIsNone(tr_pstn)
-            self.assertIn("No cellular carrier bridge ready", err_pstn)
+            with patch("actions.phone_call.preflight_sip_check", return_value={"ready": False, "missing": ["unset"], "sip_default_target": ""}):
+                tr_ws, tgt_ws, err_ws = _select_transport(
+                    "auto", scenario="boss_checkin", phone_num="", sip_uri="", target_raw="boss"
+                )
+                self.assertIsNotNone(tr_ws)
+                self.assertEqual(tr_ws.name, "api_ws")
+
+                tr_pstn, _, err_pstn = _select_transport(
+                    "auto", scenario="third_party_relay", phone_num="+919876543210", sip_uri="", target_raw="+919876543210"
+                )
+                self.assertIsNone(tr_pstn)
+                self.assertIn("No cellular carrier bridge ready", err_pstn)
 
     def test_dashboard_server_skips_occupied_port_pair_cleanly(self):
         from dashboard.server import DashboardServer, _pick_free_port_pair
@@ -384,6 +409,80 @@ class TestTelephonyMultiTransport(unittest.TestCase):
         srv = DashboardServer()
         srv._port = picked
         self.assertIn(f":{picked}", srv.get_url())
+
+    def test_real_unmocked_confirm_gate_sync_and_callback_modes(self):
+        from core import confirm as confirm_gate
+
+        shown_payloads: list[dict] = []
+        shown_banners: list[tuple[str, str]] = []
+
+        def _fake_show_draft(p: dict) -> None:
+            shown_payloads.append(dict(p))
+            threading.Timer(0.05, lambda: confirm_gate.resolve(True, "Edited live opener")).start()
+
+        def _fake_show_confirm(title: str, detail: str) -> None:
+            shown_banners.append((title, detail))
+            threading.Timer(0.05, lambda: confirm_gate.resolve(True)).start()
+
+        confirm_gate.bind(show=_fake_show_confirm, hide=lambda: None, log=lambda _m: None, show_draft=_fake_show_draft)
+        try:
+            # Exact synchronous shape used by phone_call / social / workflows
+            dec = confirm_gate.request_draft(
+                title="CONFIRM OUTBOUND CALL (SIP_VOIP)",
+                channel="phone call",
+                recipient="Boss (sip:probanjee@sip.linphone.org)",
+                incoming_text="Scenario: boss_checkin | Transport: sip_voip",
+                initial_text="Hello, boss. Are you busy?",
+                timeout=5.0,
+            )
+            self.assertTrue(dec["approved"])
+            self.assertEqual(dec["text"], "Edited live opener")
+            self.assertEqual(shown_payloads[-1]["draft"], "Hello, boss. Are you busy?")
+
+            # Exact synchronous shape used by desktop_agent
+            ok_risk = confirm_gate.request("CONFIRM HIGH-RISK DESKTOP ACTION", "Allow click?", timeout=5.0)
+            self.assertTrue(ok_risk)
+            self.assertEqual(shown_banners[-1][0], "CONFIRM HIGH-RISK DESKTOP ACTION")
+
+            # Live non-blocking phone_call confirmation must return CONFIRMATION_PENDING immediately
+            # so Gemini Live voice sessions never freeze, then run call on resolve(True).
+            called_ev = threading.Event()
+            dialed_targets: list[str] = []
+
+            class _QuickFakeTr:
+                name = "sip_voip"
+
+                def dial(self, tgt: str):
+                    dialed_targets.append(tgt)
+                    called_ev.set()
+                    return False, "Simulated dial stop"
+
+                def hangup(self):
+                    pass
+
+            sm = SecurityManager()
+            sm.mode = "creator"
+            confirm_gate.bind(
+                show=_fake_show_confirm,
+                hide=lambda: None,
+                log=lambda _m: None,
+                show_draft=lambda p: shown_payloads.append(dict(p)),
+            )
+            with patch("core.telephony.call_session._CALL_LOG_PATH", self.tmp / "call_logs.json"), \
+                 patch("actions.phone_call._select_transport", return_value=(_QuickFakeTr(), "sip:probanjee@sip.linphone.org", "")):
+                t0 = time.monotonic()
+                out = phone_call(
+                    {"action": "place_call", "contact_name": "Boss", "scenario": "boss_checkin"},
+                    security_manager=sm,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertIn("CONFIRMATION_PENDING", out)
+                self.assertLess(elapsed, 1.0)
+                confirm_gate.resolve(True, "Hello, boss. Live confirm test.")
+                self.assertTrue(called_ev.wait(timeout=3.0))
+                self.assertEqual(dialed_targets, ["sip:probanjee@sip.linphone.org"])
+        finally:
+            confirm_gate.bind(show=None, hide=None, log=None, show_draft=None)
 
 
 if __name__ == "__main__":
