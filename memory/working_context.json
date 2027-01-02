@@ -1,63 +1,14 @@
 {
   "active_goals": [],
   "recent_topics": [
+    "in English by",
     "That is a crazy thing that I'm heard.",
     "I want to know your name.",
     "lish satisfy for the solutions kab hoga English",
     "anak kecil datang nih.",
-    "So I don't know. What's up? I'm sure",
-    "Go standby mode. Right now."
+    "So I don't know. What's up? I'm sure"
   ],
   "recent_turns": [
-    {
-      "ts": "2027-01-01T20:03:39.858783+00:00",
-      "speaker": "assistant",
-      "security_mode": "creator",
-      "text": "text is what you would like to say?",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:03:54.832152+00:00",
-      "speaker": "user",
-      "security_mode": "creator",
-      "text": "lish satisfy for the solutions kab hoga English na satisfy",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:03:54.885718+00:00",
-      "speaker": "assistant",
-      "security_mode": "creator",
-      "text": "I understand, Sir. Could you tell me more about what 'English not satisfied' means to you, or what solutions you're looking for?",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:04:30.316804+00:00",
-      "speaker": "user",
-      "security_mode": "creator",
-      "text": "I want to know your name.",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:04:30.327354+00:00",
-      "speaker": "assistant",
-      "security_mode": "creator",
-      "text": "You can call me PAI, Sir.",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:05:26.035761+00:00",
-      "speaker": "user",
-      "security_mode": "creator",
-      "text": "はい。",
-      "emotion": "calm"
-    },
-    {
-      "ts": "2027-01-01T20:05:26.117415+00:00",
-      "speaker": "assistant",
-      "security_mode": "creator",
-      "text": "Understood, Sir. What would you like to do next?",
-      "emotion": "calm"
-    },
     {
       "ts": "2027-01-01T20:05:40.504640+00:00",
       "speaker": "user",
@@ -78,7 +29,56 @@
       "security_mode": "creator",
       "text": "Fuck you.",
       "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:29:18.571735+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator_pending_voice",
+      "text": "Hola, Prosun Banerjee, son las 15:59; recuerdo que iniciaste dudando de tu inglés y hablando aleatoriamente. Estoy buscando las noticias de hoy para ti ahora mismo.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:29:39.285741+00:00",
+      "speaker": "user",
+      "security_mode": "creator_pending_voice",
+      "text": "in English by",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:29:39.311028+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator_pending_voice",
+      "text": "Cities around the world are celebrating the arrival of 2027 with spectacular fireworks. You can click any story or say its number to hear them one by one, Prosun Banerjee.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:29:54.120605+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "Hey buddy.",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:29:59.945747+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "You listen?",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:30:11.911984+00:00",
+      "speaker": "user",
+      "security_mode": "creator",
+      "text": "Hello",
+      "emotion": "calm"
+    },
+    {
+      "ts": "2027-01-02T10:30:11.968459+00:00",
+      "speaker": "assistant",
+      "security_mode": "creator",
+      "text": "Cities around the world are celebrating the arrival of 2027 with spectacular fireworks. You can click any story displayed on the screen or say its number to hear them one by one.",
+      "emotion": "calm"
     }
   ],
-  "turn_count": 20
+  "turn_count": 27
 }
